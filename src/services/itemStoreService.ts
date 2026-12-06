@@ -6,6 +6,8 @@ export interface InventoryMovement {
   quantity: number;
   referenceType: string;
   referenceId?: number | null;
+  projectName?: string | null;
+  referenceNumber?: string | null;
   performedBy?: string | null;
   transactionDate: string;
 }

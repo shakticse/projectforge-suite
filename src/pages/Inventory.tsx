@@ -25,6 +25,7 @@ import {
   Edit,
   Trash2,
   Eye,
+  History,
   Download,
   ArrowUpDown,
   ChevronUp,
@@ -127,6 +128,19 @@ interface ConsolidatedInventoryItem {
   stores: InventoryStoreBreakdown[];
 }
 
+interface InventoryMovementRow {
+  id: number;
+  transactionType: string;
+  quantity: number;
+  referenceType: string;
+  referenceId?: number | null;
+  projectName?: string | null;
+  referenceNumber?: string | null;
+  performedBy?: string | null;
+  transactionDate: string;
+  storeName: string;
+}
+
 const isInventoryApiRow = (value: unknown): value is InventoryApiRow =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -140,6 +154,10 @@ const Inventory = () => {
   const [itemsPerPage, setItemsPerPage] = useState(20);
   const [selectedItem, setSelectedItem] = useState<ConsolidatedInventoryItem | null>(null);
   const [showStoreBreakdown, setShowStoreBreakdown] = useState(false);
+  const [showMovementHistory, setShowMovementHistory] = useState(false);
+  const [movementRows, setMovementRows] = useState<InventoryMovementRow[]>([]);
+  const [movementLoading, setMovementLoading] = useState(false);
+  const [movementError, setMovementError] = useState("");
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [editItem, setEditItem] = useState<ConsolidatedInventoryItem | null>(null);
@@ -328,6 +346,66 @@ const Inventory = () => {
   const handleViewStoreBreakdown = (item: ConsolidatedInventoryItem) => {
     setSelectedItem(item);
     setShowStoreBreakdown(true);
+  };
+
+  const handleViewMovementHistory = async (item: ConsolidatedInventoryItem) => {
+    setSelectedItem(item);
+    setMovementRows([]);
+    setMovementError("");
+    setShowMovementHistory(true);
+    setMovementLoading(true);
+    try {
+      const storeMovements = await Promise.all(
+        item.stores.map(async (store) => ({
+          storeName: store.location,
+          movements: await itemStoreService.getMovements(store.id),
+        })),
+      );
+      setMovementRows(
+        storeMovements.flatMap(({ storeName, movements }) =>
+          movements.map((movement) => ({ ...movement, storeName })),
+        ),
+      );
+    } catch (error) {
+      console.error("Failed to load inventory movement history", error);
+      setMovementError("Unable to load this item's movement history.");
+      toast({
+        title: "Error",
+        description: "Failed to load inventory movement history.",
+        variant: "destructive",
+      });
+    } finally {
+      setMovementLoading(false);
+    }
+  };
+
+  const getMovementLabel = (transactionType: string) => {
+    switch (transactionType.toUpperCase()) {
+      case "OPENING_BALANCE":
+        return "Opening stock";
+      case "RECEIPT":
+        return "Purchase order received";
+      case "ON_ORDER":
+        return "On order";
+      case "ALLOCATION":
+        return "Allocated";
+      case "DEALLOCATION":
+        return "Allocation released";
+      case "DISPATCH":
+        return "Dispatched";
+      case "RETURN_IN_TRANSIT":
+        return "Return in transit";
+      case "RETURN":
+        return "Returned";
+      case "ADJUSTMENT_IN":
+        return "Stock added";
+      case "ADJUSTMENT_OUT":
+        return "Stock removed";
+      case "RECEIPT_REVERSAL":
+        return "Receipt reversed";
+      default:
+        return transactionType.replaceAll("_", " ");
+    }
   };
 
   const handleSort = (field: SortField) => {
@@ -596,7 +674,7 @@ const Inventory = () => {
                           Price {getSortIcon('unitPrice')}
                         </Button>
                       </TableHead>
-                      <TableHead className="w-[80px] min-w-[80px] sticky right-0 bg-transparent z-10 shadow-[-10px_0_15px_-5px_hsl(var(--muted))] border-l">Actions</TableHead>
+                      <TableHead className="w-[140px] min-w-[140px] sticky right-0 bg-background z-10 shadow-[-10px_0_15px_-5px_hsl(var(--muted))] border-l">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -613,8 +691,19 @@ const Inventory = () => {
                         <TableCell className="font-mono text-sm">{item.dispatchedQty ?? 0}</TableCell>
                         <TableCell className="font-mono text-sm">{item.onOrderQty ?? 0}</TableCell>
                         <TableCell className="font-mono text-sm whitespace-nowrap">₹{item.unitPrice.toFixed(2)}</TableCell>
-                        <TableCell className="sticky right-0 bg-background z-10 shadow-[-10px_0_15px_-5px_hsl(var(--muted))] border-l">
+                        <TableCell className="sticky right-0 w-[140px] min-w-[140px] bg-background z-10 shadow-[-10px_0_15px_-5px_hsl(var(--muted))] border-l">
                           <div className="flex items-center gap-1">
+                            <Button
+                              variant="outline"
+                              size="icon"
+                              onClick={() => void handleViewMovementHistory(item)}
+                              className="h-8 w-8 shrink-0 p-0"
+                              disabled={loading || isProcessing}
+                              aria-label={`View movement history for ${item.name}`}
+                              title="Movement history"
+                            >
+                              <History className="h-4 w-4" aria-hidden="true" />
+                            </Button>
                             <Button
                               variant="ghost"
                               size="icon"
@@ -851,6 +940,71 @@ const Inventory = () => {
                 <p>On order: <span className="font-mono">{selectedItem?.onOrderQty}</span></p>
               </div>
             </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showMovementHistory} onOpenChange={setShowMovementHistory}>
+        <DialogContent className="max-w-6xl w-[95vw] overflow-hidden">
+          <DialogHeader>
+            <DialogTitle>Inventory Trail - {selectedItem?.name}</DialogTitle>
+            <DialogDescription>
+              Stock movements across stores, including dispatches, returns, receipts, and outstanding purchase orders.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[65vh] overflow-auto rounded-md border">
+            <Table className="min-w-[900px]">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Date</TableHead>
+                  <TableHead>Item</TableHead>
+                  <TableHead>Activity</TableHead>
+                  <TableHead className="text-right">Qty</TableHead>
+                  <TableHead>Project</TableHead>
+                  <TableHead>Reference</TableHead>
+                  <TableHead>Store</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {movementLoading ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                      Loading movement history...
+                    </TableCell>
+                  </TableRow>
+                ) : movementError ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="py-8 text-center text-destructive">
+                      {movementError}
+                    </TableCell>
+                  </TableRow>
+                ) : movementRows.length ? (
+                  movementRows.map((movement) => (
+                    <TableRow key={`${movement.storeName}-${movement.id}`}>
+                      <TableCell className="whitespace-nowrap">
+                        {formatDateTime(movement.transactionDate)}
+                      </TableCell>
+                      <TableCell>{selectedItem?.name || "—"}</TableCell>
+                      <TableCell>
+                        <Badge variant={movement.transactionType === "ON_ORDER" ? "secondary" : "outline"}>
+                          {getMovementLabel(movement.transactionType)}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right font-mono">{movement.quantity}</TableCell>
+                      <TableCell>{movement.projectName || "—"}</TableCell>
+                      <TableCell>{movement.referenceNumber || movement.referenceType || "—"}</TableCell>
+                      <TableCell>{movement.storeName || "—"}</TableCell>
+                    </TableRow>
+                  ))
+                ) : (
+                  <TableRow>
+                    <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                      No movement history found for this item.
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
           </div>
         </DialogContent>
       </Dialog>

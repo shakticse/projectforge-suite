@@ -320,6 +320,12 @@
 
 import axios from 'axios';
 import { getNavigate } from './navigateRef';
+import { markSessionExpired } from './sessionExpiry';
+import type { InternalAxiosRequestConfig } from 'axios';
+
+type RetriableRequestConfig = InternalAxiosRequestConfig & {
+  _authRetry?: boolean;
+};
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || 'https://projecthub.runasp.net',
@@ -330,15 +336,82 @@ const api = axios.create({
   },
 });
 
+let refreshRequest: Promise<string | null> | null = null;
+
+const isAuthEndpoint = (url = "") =>
+  /\/api\/auth\/(login|refresh|logout)(?:\?|$)/i.test(url) ||
+  /\/api\/login\/mfa(?:\?|$)/i.test(url);
+
+const clearSessionAndRedirect = () => {
+  if (markSessionExpired()) {
+    window.dispatchEvent(new Event('app:session-expired'));
+  }
+  localStorage.removeItem('auth_token');
+  localStorage.removeItem('refresh_token');
+  localStorage.removeItem('user');
+  const navigate = getNavigate();
+  if (navigate) navigate('/login', { replace: true });
+  else window.location.assign('/projectforge-suite/login');
+};
+
+const refreshAccessToken = async (): Promise<string | null> => {
+  const refreshToken = localStorage.getItem('refresh_token');
+  if (!refreshToken) return null;
+
+  if (!refreshRequest) {
+    const refresh = async (): Promise<string | null> => {
+      const currentRefreshToken = localStorage.getItem('refresh_token');
+      if (!currentRefreshToken) return null;
+
+      // Another tab may have rotated the token while this tab waited for the lock.
+      if (currentRefreshToken !== refreshToken) {
+        return localStorage.getItem('auth_token');
+      }
+
+      try {
+        const { data } = await axios.post(
+          `${api.defaults.baseURL}/api/auth/refresh`,
+          { refreshToken: currentRefreshToken },
+          { headers: { 'Content-Type': 'application/json' } },
+        );
+        const accessToken = data.token ?? data.accessToken;
+        const newRefreshToken = data.refreshToken;
+        if (typeof accessToken !== 'string' || typeof newRefreshToken !== 'string') {
+          throw new Error('Refresh response did not contain both tokens.');
+        }
+        localStorage.setItem('auth_token', accessToken);
+        localStorage.setItem('refresh_token', newRefreshToken);
+        return accessToken;
+      } catch (error: unknown) {
+        if (localStorage.getItem('refresh_token') !== currentRefreshToken) {
+          return localStorage.getItem('auth_token');
+        }
+        if (axios.isAxiosError(error) && error.response?.status === 401) {
+          clearSessionAndRedirect();
+        }
+        throw error;
+      }
+    };
+
+    const refreshAcrossTabs = () =>
+      typeof navigator !== 'undefined' && navigator.locks
+        ? navigator.locks.request('projectforge-auth-refresh', refresh)
+        : refresh();
+
+    refreshRequest = refreshAcrossTabs().finally(() => {
+      refreshRequest = null;
+    });
+  }
+
+  return refreshRequest;
+};
+
 // Request interceptor to add auth token
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('auth_token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
-    }
-    else {
-      getNavigate()?.('/login', { replace: true }); // ✅ Safe call
     }
     return config;
   },
@@ -348,10 +421,34 @@ api.interceptors.request.use(
 // Response interceptor for error handling
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      localStorage.removeItem('auth_token');
-      getNavigate()?.('/login', { replace: true }); // ✅ Safe call
+  async (error) => {
+    const request = error.config as RetriableRequestConfig | undefined;
+    const latestToken = localStorage.getItem('auth_token');
+    const sentAuthorization = request?.headers?.Authorization;
+    if (
+      error.response?.status === 401 &&
+      request &&
+      !isAuthEndpoint(request.url)
+    ) {
+      if (request._authRetry) {
+        clearSessionAndRedirect();
+        return Promise.reject(error);
+      }
+      request._authRetry = true;
+      try {
+        if (latestToken && sentAuthorization !== `Bearer ${latestToken}`) {
+          request.headers.Authorization = `Bearer ${latestToken}`;
+          return api(request);
+        }
+        const newToken = await refreshAccessToken();
+        if (newToken) {
+          request.headers.Authorization = `Bearer ${newToken}`;
+          return api(request);
+        }
+      } catch {
+        return Promise.reject(error);
+      }
+      clearSessionAndRedirect();
     }
     return Promise.reject(error);
   }

@@ -8,6 +8,7 @@ export type OutsourcingRequestLineInput = {
 
 export type OutsourcingRequestCreatePayload = {
   name: string;
+  bomId: number;
   description?: string;
   items: OutsourcingRequestLineInput[];
 };

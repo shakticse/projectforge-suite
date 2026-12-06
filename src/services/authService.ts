@@ -99,7 +99,7 @@ export const authService = {
       return { mfaRequired: true, mfaToken: data.mfaToken, email: credentials.email };
     }
 
-    const { token, name, email, role, department, avatar, message, permissions, storeId } = data;
+    const { token, refreshToken, name, email, role, department, avatar, message, permissions, storeId } = data;
     if (token) {
       const user = {
         name: name,
@@ -110,6 +110,7 @@ export const authService = {
         avatar: avatar,
         permissions: permissions
       };
+      this.setSession(token, user, refreshToken);
       // Fetch role permissions and menus to build allowed paths (best-effort)
       try {
         const menus: any = await roleService.getAllMenu();
@@ -148,14 +149,12 @@ export const authService = {
         // best-effort: if fetching menu/permissions fails, don't block login
         console.warn('Failed to fetch role permissions on login', e);
       }
-      console.log(token);
-      console.log(user);
-      localStorage.setItem('auth_token', token);
       localStorage.setItem('user', JSON.stringify(user));
       return { token, user };
     }
     else {
       localStorage.removeItem('auth_token');
+      localStorage.removeItem('refresh_token');
       localStorage.removeItem('user');
       throw (message);
     }
@@ -167,22 +166,32 @@ export const authService = {
   },
 
   async logout() {
+    const refreshToken = localStorage.getItem('refresh_token');
     try {
-      // Try to call the logout API, but don't fail if it doesn't work
-      await api.post('/auth/logout');
+      await api.post('/api/auth/logout', { refreshToken });
     } catch (error) {
       // Log the error but don't throw - we still want to clear local storage
       console.warn('Logout API call failed, but continuing with local cleanup:', error);
     } finally {
       // Always clear local storage regardless of API call success/failure
       localStorage.removeItem('auth_token');
+      localStorage.removeItem('refresh_token');
       localStorage.removeItem('user');
     }
   },
 
   getCurrentUser(): User | null {
     const user = localStorage.getItem('user');
-    return user ? JSON.parse(user) : null;
+    if (!user) return null;
+    try {
+      return JSON.parse(user) as User;
+    } catch (error) {
+      console.error('Stored user session is invalid.', error);
+      localStorage.removeItem('user');
+      localStorage.removeItem('auth_token');
+      localStorage.removeItem('refresh_token');
+      return null;
+    }
   },
 
   getToken(): string | null {
@@ -194,8 +203,10 @@ export const authService = {
   },
 
   // programmatically set session (used after MFA verification)
-  setSession(token: string, user: any) {
+  setSession(token: string, user: User, refreshToken?: string) {
     if (token) localStorage.setItem('auth_token', token); else localStorage.removeItem('auth_token');
     if (user) localStorage.setItem('user', JSON.stringify(user)); else localStorage.removeItem('user');
+    if (refreshToken) localStorage.setItem('refresh_token', refreshToken);
+    else localStorage.removeItem('refresh_token');
   }
 };

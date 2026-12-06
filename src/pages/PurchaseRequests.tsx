@@ -40,10 +40,11 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { purchaseRequestSimpleFormSchema } from "@/lib/validations";
 import { purchaseRequestService } from "@/services/purchaseRequestService";
 import { purchaseOrderService } from "@/services/purchaseOrderService";
+import { amountInWords } from "@/lib/purchaseOrderPdf";
 import { itemService } from "@/services/itemService";
 import { projectService } from "@/services/projectService";
 import { storeService } from "@/services/storeService";
-import { vendorService, type Vendor } from "@/services/vendorService";
+import { vendorService } from "@/services/vendorService";
 import { useToast } from "@/hooks/use-toast";
 
 /** Normalized row for the list table */
@@ -55,6 +56,11 @@ export interface PurchaseRequestRow {
   createdDate: string;
   dueDate: string;
   status: string;
+}
+
+interface VendorOption {
+  id: number;
+  name: string;
 }
 
 /** Catalog item from inventory API */
@@ -81,7 +87,9 @@ interface PurchaseOrderLine {
   itemName: string;
   unit?: string;
   referencePrice: number;
-  vendorPrice: number;
+  vendorPrice: string;
+  gstRate: string;
+  discountPercent: string;
   requestedQty: number;
   pendingQty: number;
   allocatedQty: number;
@@ -91,6 +99,15 @@ interface ProjectOption {
   id: number;
   name: string;
   address: string;
+}
+
+function getProjectAddress(project: ApiDetailItem): string {
+  return [
+    getDetailValue(project, "address", "Address", "projectAddress", "location", "projectLocation"),
+    getDetailValue(project, "city", "City"),
+    getDetailValue(project, "state", "State"),
+    getDetailValue(project, "pincode", "Pincode", "zip", "Zip"),
+  ].filter((part) => part != null && String(part).trim()).map(String).join(", ");
 }
 
 interface StoreOption {
@@ -114,14 +131,47 @@ function isRecord(value: unknown): value is ApiDetailItem {
 }
 
 function getDetailItems(raw: unknown): ApiDetailItem[] {
-  if (Array.isArray(raw)) return raw.filter(isRecord);
-  if (!isRecord(raw)) return [];
-  const items = raw.items ?? raw.Items ?? raw.lines;
-  return Array.isArray(items) ? items.filter(isRecord) : [];
+  let value = raw;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (Array.isArray(value)) return value.filter(isRecord);
+    if (!isRecord(value)) return [];
+
+    const items = value.items ?? value.Items ?? value.lines ?? value.Lines ??
+      value.rows ?? value.Rows ?? value.data ?? value.Data;
+    if (items === undefined || items === value) return [];
+    value = items;
+  }
+  return [];
 }
 
 function getDetailValue(item: ApiDetailItem, ...keys: string[]): unknown {
-  return keys.map((key) => item[key]).find((value) => value != null);
+  const normalize = (key: string) => key.replace(/[_\s]/g, "").toLowerCase();
+  const keySet = new Set(keys.map(normalize));
+  const match = Object.keys(item).find((key) => keySet.has(normalize(key)));
+  return match ? item[match] : undefined;
+}
+
+function getResponseRows(raw: unknown): ApiDetailItem[] {
+  let value = raw;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (Array.isArray(value)) return value.filter(isRecord);
+    if (!isRecord(value)) return [];
+    const rows = value.data ?? value.Data ?? value.items ?? value.Items ?? value.rows ?? value.Rows;
+    if (rows === undefined || rows === value) return [];
+    value = rows;
+  }
+  return [];
+}
+
+function getResponseRecord(raw: unknown): ApiDetailItem | null {
+  let value = raw;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (!isRecord(value)) return null;
+    const nested = value.data ?? value.Data ?? value.project ?? value.Project ?? value.result ?? value.Result;
+    if (nested === undefined || nested === value) return value;
+    value = nested;
+  }
+  return null;
 }
 
 function mapDetailItemsToViewLines(raw: unknown): ViewLineItem[] {
@@ -154,6 +204,11 @@ function formatDate(value: string): string {
     ? new Date(Number(datePart[1]), Number(datePart[2]) - 1, Number(datePart[3]))
     : new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString();
+}
+
+function toDateInputValue(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return /^(\d{4}-\d{2}-\d{2})/.exec(value)?.[1] ?? "";
 }
 
 function mapCatalogItem(raw: any): CatalogItem | null {
@@ -198,7 +253,12 @@ export default function PurchaseRequests() {
   const [purchaseOrderLoading, setPurchaseOrderLoading] = useState(false);
   const [purchaseOrderSaving, setPurchaseOrderSaving] = useState(false);
   const [purchaseOrderLoadError, setPurchaseOrderLoadError] = useState(false);
-  const [vendors, setVendors] = useState<Vendor[]>([]);
+  const [purchaseOrderMetadataWarning, setPurchaseOrderMetadataWarning] = useState("");
+  const [purchaseOrderBomId, setPurchaseOrderBomId] = useState("");
+  const [purchaseOrderProjectName, setPurchaseOrderProjectName] = useState("");
+  const [purchaseOrderProjectAddress, setPurchaseOrderProjectAddress] = useState("");
+  const [purchaseRequestDueDate, setPurchaseRequestDueDate] = useState("");
+  const [vendors, setVendors] = useState<VendorOption[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [stores, setStores] = useState<StoreOption[]>([]);
   const [selectedVendorId, setSelectedVendorId] = useState("");
@@ -207,6 +267,9 @@ export default function PurchaseRequests() {
   const [selectedStoreId, setSelectedStoreId] = useState("");
   const [purchaseOrderDueDate, setPurchaseOrderDueDate] = useState("");
   const [purchaseOrderTerms, setPurchaseOrderTerms] = useState("");
+  const [purchaseOrderFreightCharges, setPurchaseOrderFreightCharges] = useState("0");
+  const [purchaseOrderCgstAmount, setPurchaseOrderCgstAmount] = useState("0");
+  const [purchaseOrderSgstAmount, setPurchaseOrderSgstAmount] = useState("0");
 
   const [editOpen, setEditOpen] = useState(false);
   const [editing, setEditing] = useState<PurchaseRequestRow | null>(null);
@@ -479,7 +542,12 @@ export default function PurchaseRequests() {
     setPurchaseOrderOpen(true);
     setPurchaseOrderLoading(true);
     setPurchaseOrderLoadError(false);
+    setPurchaseOrderMetadataWarning("");
     setPurchaseOrderLines([]);
+    setPurchaseOrderBomId("");
+    setPurchaseOrderProjectName("");
+    setPurchaseOrderProjectAddress("");
+    setPurchaseRequestDueDate("");
     if (!preserveSelections) {
       setSelectedVendorId("");
       setSelectedProjectId("");
@@ -487,37 +555,96 @@ export default function PurchaseRequests() {
       setSelectedStoreId("");
       setPurchaseOrderDueDate("");
       setPurchaseOrderTerms("");
+      setPurchaseOrderFreightCharges("0");
+      setPurchaseOrderCgstAmount("0");
+      setPurchaseOrderSgstAmount("0");
     }
     try {
-      const [detail, vendorData, projectData, storeData] = await Promise.all([
-        purchaseRequestService.getById(row.id),
+      const detail = await purchaseRequestService.getById(row.id);
+      const items = getDetailItems(detail);
+      if (items.length === 0) {
+        throw new Error("The purchase request response did not contain line items.");
+      }
+      const requestDetails = items[0];
+      const bomId = Number(getDetailValue(requestDetails, "bomId", "BomId"));
+      const projectId = Number(getDetailValue(requestDetails, "projectId", "ProjectId"));
+      if (!Number.isSafeInteger(bomId) || bomId <= 0 || !Number.isSafeInteger(projectId) || projectId <= 0) {
+        throw new Error("The purchase request details are missing a valid BOM or project reference.");
+      }
+      const projectName = getDetailValue(requestDetails, "projectName", "ProjectName");
+      const requestProjectAddress = getProjectAddress({
+        address: getDetailValue(requestDetails, "projectAddress", "ProjectAddress"),
+        state: getDetailValue(requestDetails, "projectState", "ProjectState"),
+        pincode: getDetailValue(requestDetails, "projectPincode", "ProjectPincode"),
+      });
+      const requestDueDate = toDateInputValue(getDetailValue(requestDetails, "dueDate", "DueDate")) ||
+        toDateInputValue(row.dueDate);
+      setPurchaseOrderBomId(String(bomId));
+      setSelectedProjectId(String(projectId));
+      setPurchaseOrderProjectName(String(projectName ?? `Project ${projectId}`));
+      setPurchaseRequestDueDate(requestDueDate);
+      if (!preserveSelections) setPurchaseOrderDueDate(requestDueDate);
+
+      const metadataResults = await Promise.allSettled([
         vendorService.getAll(),
         projectService.getAllProjects(),
+        projectService.getProjectById(projectId),
         storeService.getAllStores(),
       ]);
-      const vendorList = Array.isArray(vendorData) ? vendorData : [];
-      setVendors(vendorList);
-
-      const projectRows: unknown[] = Array.isArray(projectData)
-        ? projectData
-        : isRecord(projectData) && Array.isArray(projectData.data) ? projectData.data : [];
-      setProjects(projectRows.filter(isRecord).flatMap((project) => {
-        const id = Number(getDetailValue(project, "id", "Id", "projectId", "ProjectId"));
-        const name = getDetailValue(project, "projectName", "ProjectName", "name", "Name");
-        const address = [
-          getDetailValue(project, "address", "Address"),
-          getDetailValue(project, "state", "State"),
-          getDetailValue(project, "pincode", "Pincode", "zip", "Zip"),
-        ].filter((part) => part != null && String(part).trim()).map(String).join(", ");
+      const [vendorResult, projectResult, projectDetailResult, storeResult] = metadataResults;
+      const metadataFailures: string[] = [];
+      const vendorRows = vendorResult.status === "fulfilled" ? getResponseRows(vendorResult.value) : [];
+      setVendors(vendorRows.flatMap((vendor) => {
+        const id = Number(getDetailValue(vendor, "id", "Id", "vendorId", "VendorId"));
+        const name = getDetailValue(vendor, "name", "Name", "vendorName", "VendorName");
         return Number.isSafeInteger(id) && id > 0
-          ? [{ id, name: String(name ?? `Project ${id}`), address: String(address ?? "") }]
+          ? [{ id, name: String(name ?? `Vendor ${id}`) }]
           : [];
       }));
+      if (vendorResult.status === "rejected") {
+        console.error("Failed to load vendors for purchase order", vendorResult.reason);
+        metadataFailures.push("vendors");
+      }
 
-      const storeRows: unknown[] = Array.isArray(storeData)
-        ? storeData
-        : isRecord(storeData) && Array.isArray(storeData.data) ? storeData.data : [];
-      setStores(storeRows.filter(isRecord).flatMap((store) => {
+      const projectRows = projectResult.status === "fulfilled" ? getResponseRows(projectResult.value) : [];
+      if (projectResult.status === "rejected") {
+        console.error("Failed to load projects for purchase order", projectResult.reason);
+        metadataFailures.push("projects");
+      }
+      const mappedProjects = projectRows.flatMap((project) => {
+        const id = Number(getDetailValue(project, "id", "Id", "projectId", "ProjectId"));
+        const name = getDetailValue(project, "projectName", "ProjectName", "name", "Name");
+        return Number.isSafeInteger(id) && id > 0
+          ? [{ id, name: String(name ?? `Project ${id}`), address: getProjectAddress(project) }]
+          : [];
+      });
+      setProjects(mappedProjects);
+      let projectAddress = requestProjectAddress;
+      if (projectDetailResult.status === "fulfilled") {
+        const projectDetail = getResponseRecord(projectDetailResult.value);
+        if (!projectAddress && projectDetail) projectAddress = getProjectAddress(projectDetail);
+      } else {
+        console.error("Failed to load project address for purchase order", projectDetailResult.reason);
+      }
+      if (!projectAddress) {
+        projectAddress = mappedProjects.find((project) => project.id === projectId)?.address ?? "";
+      }
+      setPurchaseOrderProjectAddress(projectAddress);
+      if (!projectAddress && projectResult.status === "fulfilled") {
+        metadataFailures.push("project address");
+      }
+
+      const storeRows = storeResult.status === "fulfilled" ? getResponseRows(storeResult.value) : [];
+      if (storeResult.status === "rejected") {
+        console.error("Failed to load stores for purchase order", storeResult.reason);
+        metadataFailures.push("stores");
+      }
+      setPurchaseOrderMetadataWarning(
+        metadataFailures.length > 0
+          ? `Purchase request items loaded, but ${metadataFailures.join(", ")} could not be loaded.`
+          : "",
+      );
+      setStores(storeRows.flatMap((store) => {
         const id = Number(getDetailValue(store, "id", "Id", "storeId", "StoreId"));
         const name = getDetailValue(store, "storeName", "StoreName", "store_name", "name", "Name");
         const address = [
@@ -531,13 +658,13 @@ export default function PurchaseRequests() {
           : [];
       }));
 
-      const items = getDetailItems(detail?.data ?? detail);
       const lines = items.map((item, index) => {
         const requestItemId = Number(getDetailValue(item, "requestItemId", "RequestItemId"));
         const itemId = Number(getDetailValue(item, "itemId", "ItemId"));
         const requestedQty = Number(getDetailValue(item, "qty", "Qty", "quantity"));
         const pendingQty = Number(getDetailValue(item, "pendingQty", "PendingQty") ?? requestedQty);
         const referencePrice = Number(getDetailValue(item, "price", "Price") ?? 0);
+        const gstRateValue = Number(getDetailValue(item, "gstRate", "GSTRate", "gSTRate", "gst_rate") ?? 0);
         const unit = getDetailValue(item, "uom", "Uom", "UOM", "unit");
         return {
           key: String(requestItemId),
@@ -546,7 +673,9 @@ export default function PurchaseRequests() {
           itemName: String(getDetailValue(item, "name", "itemName", "Name", "ItemName") ?? `Item ${index + 1}`),
           unit: typeof unit === "string" ? unit : undefined,
           referencePrice: Number.isFinite(referencePrice) ? referencePrice : 0,
-          vendorPrice: 0,
+          vendorPrice: "",
+          gstRate: Number.isFinite(gstRateValue) ? String(gstRateValue) : "0",
+          discountPercent: "0",
           requestedQty,
           pendingQty,
           allocatedQty: pendingQty,
@@ -601,18 +730,65 @@ export default function PurchaseRequests() {
   };
 
   const updatePurchaseOrderPrice = (key: string, value: string) => {
-    const price = value === "" ? 0 : Number(value);
     setPurchaseOrderLines((lines) =>
-      lines.map((line) => line.key === key
-        ? { ...line, vendorPrice: Number.isFinite(price) && price >= 0 ? price : 0 }
-        : line)
+      lines.map((line) => line.key === key ? { ...line, vendorPrice: value } : line)
     );
   };
 
+  const updatePurchaseOrderDiscount = (key: string, value: string) => {
+    setPurchaseOrderLines((lines) =>
+      lines.map((line) => line.key === key ? { ...line, discountPercent: value } : line)
+    );
+  };
+
+  const updatePurchaseOrderGstRate = (key: string, value: string) => {
+    setPurchaseOrderLines((lines) =>
+      lines.map((line) => line.key === key ? { ...line, gstRate: value } : line)
+    );
+  };
+
+  const getPurchaseOrderGstRate = (line: PurchaseOrderLine) => {
+    const rate = Number(line.gstRate);
+    return Number.isFinite(rate)
+      ? Math.round((rate + Number.EPSILON) * 100) / 100
+      : 0;
+  };
+
+  const getPurchaseOrderDiscount = (line: PurchaseOrderLine) => {
+    const discount = Number(line.discountPercent);
+    return Number.isFinite(discount)
+      ? Math.round((discount + Number.EPSILON) * 100) / 100
+      : 0;
+  };
+
+  const getPurchaseOrderVendorPrice = (line: PurchaseOrderLine) => {
+    const price = Number(line.vendorPrice);
+    return Number.isFinite(price)
+      ? Math.round((price + Number.EPSILON) * 100) / 100
+      : 0;
+  };
+
+  const calculatePurchaseOrderLineTotal = (line: PurchaseOrderLine) => {
+    const discount = getPurchaseOrderDiscount(line);
+    return Math.round(
+      (getPurchaseOrderVendorPrice(line) * line.allocatedQty *
+        (1 - discount / 100) *
+        (1 + getPurchaseOrderGstRate(line) / 100) + Number.EPSILON) * 100,
+    ) / 100;
+  };
+
+  const getPurchaseOrderAmount = (value: string) => {
+    const amount = value.trim() === "" ? 0 : Number(value);
+    return Number.isFinite(amount)
+      ? Math.round((amount + Number.EPSILON) * 100) / 100
+      : 0;
+  };
+
   const purchaseOrderGrossTotal = purchaseOrderLines.reduce(
-    (total, line) => total + line.vendorPrice * line.allocatedQty,
+    (total, line) => total + calculatePurchaseOrderLineTotal(line),
     0
   );
+  const purchaseOrderNetTotal = purchaseOrderGrossTotal + getPurchaseOrderAmount(purchaseOrderFreightCharges);
 
   const submitPurchaseOrder = async () => {
     if (!purchaseOrderRequest || purchaseOrderLoading || purchaseOrderLoadError) return;
@@ -640,7 +816,9 @@ export default function PurchaseRequests() {
         requestItemId: line.requestItemId,
         itemId: line.itemId,
         allottedQty: line.allocatedQty,
-        vendorPrice: line.vendorPrice,
+        vendorPrice: getPurchaseOrderVendorPrice(line),
+        gstRate: getPurchaseOrderGstRate(line),
+        discountPercent: getPurchaseOrderDiscount(line),
       }));
 
     if (items.length === 0) {
@@ -661,6 +839,34 @@ export default function PurchaseRequests() {
       return;
     }
 
+    if (purchaseOrderLines.some((line) => {
+      const discount = Number(line.discountPercent);
+      const gstRate = Number(line.gstRate);
+      return !Number.isFinite(discount) || discount < 0 || discount > 100 ||
+        !Number.isFinite(gstRate) || gstRate < 0 || gstRate > 100;
+    })) {
+      toast({
+        title: "Validation",
+        description: "GST and discount rates must be between 0 and 100.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const enteredCharges = [
+      purchaseOrderFreightCharges,
+      purchaseOrderCgstAmount,
+      purchaseOrderSgstAmount,
+    ].map((value) => value.trim() === "" ? 0 : Number(value));
+    if (enteredCharges.some((amount) => !Number.isFinite(amount) || amount < 0)) {
+      toast({
+        title: "Validation",
+        description: "Freight, CGST, and SGST must be valid non-negative amounts.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     setPurchaseOrderSaving(true);
     try {
       await purchaseOrderService.create({
@@ -671,10 +877,16 @@ export default function PurchaseRequests() {
         storeId: deliveryLocationType === "Store" ? Number(selectedStoreId) : undefined,
         dueDate: purchaseOrderDueDate,
         description: purchaseOrderTerms.trim() || undefined,
+        freightCharges: getPurchaseOrderAmount(purchaseOrderFreightCharges),
+        cgstAmount: getPurchaseOrderAmount(purchaseOrderCgstAmount),
+        sgstAmount: getPurchaseOrderAmount(purchaseOrderSgstAmount),
         name: `PO-${purchaseOrderRequest.prNo}-${Date.now()}`,
         items,
       });
       toast({ title: "Success", description: "Purchase order created successfully." });
+      setPurchaseOrderFreightCharges("0");
+      setPurchaseOrderCgstAmount("0");
+      setPurchaseOrderSgstAmount("0");
       await fetchList();
       await openPurchaseOrder(purchaseOrderRequest, true);
     } catch (err: any) {
@@ -868,7 +1080,7 @@ export default function PurchaseRequests() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Purchase Request</h1>
@@ -1039,7 +1251,7 @@ export default function PurchaseRequests() {
         </Card>
       )}
 
-      <Card className="glass-card">
+      <Card className="order-2 glass-card">
         <CardHeader className="flex flex-row items-center justify-between gap-4 border-b border-border bg-muted/40 px-5 py-4">
           <CardTitle>Purchase Requests</CardTitle>
           <div className="relative w-full sm:w-72">
@@ -1229,7 +1441,7 @@ export default function PurchaseRequests() {
       </Card>
 
       {!loading && sortedRows.length === 0 && (
-        <Card className="glass-card">
+        <Card className="order-3 glass-card">
           <CardContent className="flex flex-col items-center justify-center py-12">
             <Package className="mb-4 h-12 w-12 text-muted-foreground" />
             <h3 className="mb-2 text-lg font-medium">No purchase requests</h3>
@@ -1318,30 +1530,40 @@ export default function PurchaseRequests() {
         </DialogContent>
       </Dialog>
 
-      {/* Generate purchase order */}
-      <Dialog
-        open={purchaseOrderOpen}
-        onOpenChange={(open) => {
-          if (!purchaseOrderSaving) {
-            setPurchaseOrderOpen(open);
-            if (!open) {
-              setPurchaseOrderRequest(null);
-              setPurchaseOrderLines([]);
-              setPurchaseOrderLoadError(false);
-            }
-          }
-        }}
-      >
-        <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Generate Purchase Order</DialogTitle>
-          </DialogHeader>
-          {purchaseOrderRequest && (
+      {/* Inline purchase-order form is ordered above the purchase-request table. */}
+      {purchaseOrderOpen && purchaseOrderRequest && (
+        <Card className="order-1 glass-card border-primary/20">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-3">
+              <CardTitle className="text-lg">Generate Purchase Order</CardTitle>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Close purchase order form"
+                disabled={purchaseOrderSaving}
+                onClick={() => {
+                  setPurchaseOrderOpen(false);
+                  setPurchaseOrderRequest(null);
+                  setPurchaseOrderLines([]);
+                  setPurchaseOrderLoadError(false);
+                }}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
             <div className="space-y-4">
               <div className="rounded-lg border bg-muted/30 p-3 text-sm">
                 <p><span className="text-muted-foreground">Purchase Request:</span> {purchaseOrderRequest.prNo}</p>
                 <p><span className="text-muted-foreground">Name:</span> {purchaseOrderRequest.name}</p>
               </div>
+              {purchaseOrderMetadataWarning && (
+                <p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-200">
+                  {purchaseOrderMetadataWarning}
+                </p>
+              )}
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label>Vendor *</Label>
@@ -1355,18 +1577,25 @@ export default function PurchaseRequests() {
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label>Project *</Label>
-                  <Select value={selectedProjectId} onValueChange={setSelectedProjectId} disabled={purchaseOrderSaving || purchaseOrderLoading}>
-                    <SelectTrigger><SelectValue placeholder="Select project" /></SelectTrigger>
-                    <SelectContent>
-                      {projects.map((project) => (
-                        <SelectItem key={project.id} value={String(project.id)}>{project.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <Label>Project Name *</Label>
+                  <div className="flex min-h-10 items-center rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+                    {purchaseOrderProjectName || "Loading project details..."}
+                  </div>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="purchase-order-due-date">Due Date *</Label>
+                  <Label>BOM ID</Label>
+                  <div className="flex min-h-10 items-center rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+                    {purchaseOrderBomId || "Loading BOM details..."}
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <Label>Purchase Request Due Date</Label>
+                  <div className="flex min-h-10 items-center rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+                    {formatDate(purchaseRequestDueDate)}
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="purchase-order-due-date">Purchase Order Due Date *</Label>
                   <Input
                     id="purchase-order-due-date"
                     type="date"
@@ -1408,7 +1637,7 @@ export default function PurchaseRequests() {
                   <div className="space-y-2">
                     <Label>Delivery Address</Label>
                     <div className="flex min-h-10 items-center rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
-                      {projects.find((project) => String(project.id) === selectedProjectId)?.address || "Select a project to view its address"}
+                      {purchaseOrderProjectAddress || "Project address unavailable"}
                     </div>
                   </div>
                 )}
@@ -1439,15 +1668,16 @@ export default function PurchaseRequests() {
                 </div>
               ) : purchaseOrderLoadError ? (
                 <p className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                  Request items could not be loaded. Close this dialog and try again.
+                  Request items could not be loaded. Close this form and try again.
                 </p>
               ) : purchaseOrderLines.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
                   All requested quantities have already been allocated to purchase orders.
                 </p>
               ) : (
-                <div className="overflow-x-auto rounded-md border">
-                  <Table>
+                <div className="overflow-hidden rounded-md border">
+                  <div className="overflow-x-auto">
+                  <Table className="min-w-[1100px]">
                     <TableHeader>
                       <TableRow>
                         <TableHead>Item</TableHead>
@@ -1457,6 +1687,8 @@ export default function PurchaseRequests() {
                         <TableHead className="text-right">Pending Qty</TableHead>
                         <TableHead className="w-40 text-right">Allocate Qty</TableHead>
                         <TableHead className="w-36 text-right">Vendor Price</TableHead>
+                        <TableHead className="w-28 text-right">GST Rate</TableHead>
+                        <TableHead className="w-32 text-right">Discount %</TableHead>
                         <TableHead className="text-right">Row Total</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -1486,24 +1718,100 @@ export default function PurchaseRequests() {
                               min={0.01}
                               step="0.01"
                               className="ml-auto w-28 text-right"
-                              value={line.vendorPrice || ""}
+                              value={line.vendorPrice}
                               placeholder="0.00"
                               disabled={purchaseOrderSaving}
                               onChange={(event) => updatePurchaseOrderPrice(line.key, event.target.value)}
                             />
                           </TableCell>
+                          <TableCell className="text-right">
+                            <Input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.01"
+                              className="ml-auto w-24 text-right"
+                              value={line.gstRate}
+                              disabled={purchaseOrderSaving}
+                              onChange={(event) => updatePurchaseOrderGstRate(line.key, event.target.value)}
+                              aria-label={`GST rate for ${line.itemName}`}
+                            />
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.01"
+                              className="ml-auto w-24 text-right"
+                              value={line.discountPercent}
+                              disabled={purchaseOrderSaving}
+                              onChange={(event) => updatePurchaseOrderDiscount(line.key, event.target.value)}
+                              aria-label={`Discount percentage for ${line.itemName}`}
+                            />
+                          </TableCell>
                           <TableCell className="text-right tabular-nums">
-                            {(line.vendorPrice * line.allocatedQty).toFixed(2)}
+                            {calculatePurchaseOrderLineTotal(line).toFixed(2)}
                           </TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
                   </Table>
-                  <div className="flex justify-end gap-8 border-t bg-muted/30 px-4 py-3 text-sm font-semibold">
-                    <span>Gross Total</span>
-                    <span className="min-w-24 text-right tabular-nums">
-                      {purchaseOrderGrossTotal.toFixed(2)}
-                    </span>
+                  </div>
+                  <div className="space-y-3 border-t bg-muted/30 px-4 py-4">
+                    <div className="ml-auto w-full max-w-sm space-y-3">
+                      <div className="flex items-center justify-between gap-4 text-sm font-semibold">
+                        <span>Gross Amount</span>
+                        <span className="min-w-28 text-right tabular-nums">{purchaseOrderGrossTotal.toFixed(2)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4">
+                        <Label htmlFor="purchase-order-freight">Freight Charges</Label>
+                        <Input
+                          id="purchase-order-freight"
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={purchaseOrderFreightCharges}
+                          disabled={purchaseOrderSaving}
+                          onChange={(event) => setPurchaseOrderFreightCharges(event.target.value)}
+                          className="w-36 text-right tabular-nums"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-4">
+                        <Label htmlFor="purchase-order-cgst">CGST</Label>
+                        <Input
+                          id="purchase-order-cgst"
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={purchaseOrderCgstAmount}
+                          disabled={purchaseOrderSaving}
+                          onChange={(event) => setPurchaseOrderCgstAmount(event.target.value)}
+                          className="w-36 text-right tabular-nums"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-4">
+                        <Label htmlFor="purchase-order-sgst">SGST</Label>
+                        <Input
+                          id="purchase-order-sgst"
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={purchaseOrderSgstAmount}
+                          disabled={purchaseOrderSaving}
+                          onChange={(event) => setPurchaseOrderSgstAmount(event.target.value)}
+                          className="w-36 text-right tabular-nums"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-4 border-t pt-3 text-base font-bold">
+                        <span>Net Amount</span>
+                        <span className="min-w-28 text-right tabular-nums">{purchaseOrderNetTotal.toFixed(2)}</span>
+                      </div>
+                    </div>
+                    <div className="border-t pt-3 text-sm">
+                        <span className="font-semibold">Amount Chargeable (In Words): </span>
+                        <span className="text-muted-foreground">{amountInWords(purchaseOrderNetTotal)}</span>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1511,7 +1819,12 @@ export default function PurchaseRequests() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setPurchaseOrderOpen(false)}
+                  onClick={() => {
+                    setPurchaseOrderOpen(false);
+                    setPurchaseOrderRequest(null);
+                    setPurchaseOrderLines([]);
+                    setPurchaseOrderLoadError(false);
+                  }}
                   disabled={purchaseOrderSaving}
                 >
                   Cancel
@@ -1525,9 +1838,9 @@ export default function PurchaseRequests() {
                 </Button>
               </div>
             </div>
-          )}
-        </DialogContent>
-      </Dialog>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Edit */}
       <Dialog open={editOpen} onOpenChange={(open) => { if (!savingEdit) setEditOpen(open); }}>

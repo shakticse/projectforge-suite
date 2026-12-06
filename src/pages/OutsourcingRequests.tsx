@@ -1,10 +1,13 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -29,6 +32,7 @@ import {
   Trash2,
   ArrowUpDown,
   Package,
+  Hammer,
   X,
 } from "lucide-react";
 import { useForm } from "react-hook-form";
@@ -38,12 +42,21 @@ import { purchaseRequestSimpleFormSchema } from "@/lib/validations";
 import { outsourcingRequestService } from "@/services/outsourcingRequestService";
 import { itemService } from "@/services/itemService";
 import { useToast } from "@/hooks/use-toast";
+import { vendorService, type Vendor } from "@/services/vendorService";
+import { storeService } from "@/services/storeService";
+import { workOrderGenerationService } from "@/services/workOrderGenerationService";
+import { projectService } from "@/services/projectService";
+import { bomService } from "@/services/bomService";
+import { amountInWords } from "@/lib/purchaseOrderPdf";
 
 /** Normalized row for the list table */
 export interface OutsourcingRequestRow {
   id: string;
   osNo: string;
   name: string;
+  bomId?: number | null;
+  projectId?: number | null;
+  projectName: string;
   createdBy: string;
   createdDate: string;
   status: string;
@@ -63,6 +76,34 @@ interface LineRow {
   itemName: string;
   unit?: string;
   quantity: number;
+}
+
+interface WorkOrderLine {
+  id: number;
+  itemId: number;
+  itemName: string;
+  unit?: string;
+  requestedQty: number;
+  pendingQty: number;
+  allottedQty: number;
+  unitPrice: string;
+  discountPercent: string;
+}
+
+interface WorkOrderStoreOption {
+  id: number;
+  name: string;
+  address: string;
+}
+
+interface ProjectOption {
+  id: string;
+  projectName: string;
+}
+
+interface BomOption {
+  id: string;
+  name: string;
 }
 
 /** Line item shown in View dialog (matches API line + status) */
@@ -89,6 +130,9 @@ function mapListResponse(data: any): OutsourcingRequestRow[] {
     id: String(r.id),
     osNo: String(r.osNo ?? r.osNumber ?? r.OSNumber ?? r.id ?? ""),
     name: r.name ?? "",
+    bomId: Number(r.bomId ?? r.BomId) || null,
+    projectId: Number(r.projectId ?? r.ProjectId) || null,
+    projectName: r.projectName ?? r.ProjectName ?? "",
     createdBy: r.createdByUser ?? r.createdBy ?? "",
     createdDate: r.createdDate ?? "",
     status: r.status ?? "Pending",
@@ -110,9 +154,16 @@ function mapCatalogItem(raw: any): CatalogItem | null {
 const itemsPerPage = 100;
 
 export default function OutsourcingRequests() {
+  const navigate = useNavigate();
   const { toast } = useToast();
   const [rows, setRows] = useState<OutsourcingRequestRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [selectedProjectId, setSelectedProjectId] = useState("");
+  const [projectBoms, setProjectBoms] = useState<BomOption[]>([]);
+  const [bomsLoading, setBomsLoading] = useState(false);
+  const [selectedBomId, setSelectedBomId] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [sortColumn, setSortColumn] = useState<keyof OutsourcingRequestRow>("createdDate");
@@ -141,6 +192,23 @@ export default function OutsourcingRequests() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState<OutsourcingRequestRow | null>(null);
   const [deletingInProgress, setDeletingInProgress] = useState(false);
+
+  const [workOrderOpen, setWorkOrderOpen] = useState(false);
+  const [workOrderRequest, setWorkOrderRequest] = useState<OutsourcingRequestRow | null>(null);
+  const [workOrderLines, setWorkOrderLines] = useState<WorkOrderLine[]>([]);
+  const [workOrderLoading, setWorkOrderLoading] = useState(false);
+  const [workOrderLoadError, setWorkOrderLoadError] = useState(false);
+  const [workOrderSaving, setWorkOrderSaving] = useState(false);
+  const [workOrderVendors, setWorkOrderVendors] = useState<Vendor[]>([]);
+  const [workOrderStores, setWorkOrderStores] = useState<WorkOrderStoreOption[]>([]);
+  const [workOrderVendorId, setWorkOrderVendorId] = useState("");
+  const [workOrderDeliveryType, setWorkOrderDeliveryType] = useState<"Project" | "Store">("Project");
+  const [workOrderProjectAddress, setWorkOrderProjectAddress] = useState("");
+  const [workOrderStoreId, setWorkOrderStoreId] = useState("");
+  const [workOrderFulfilmentDate, setWorkOrderFulfilmentDate] = useState("");
+  const [workOrderGstRate, setWorkOrderGstRate] = useState("0");
+  const [workOrderAdvancePaid, setWorkOrderAdvancePaid] = useState("0");
+  const [workOrderPaymentTerms, setWorkOrderPaymentTerms] = useState("");
 
   const createSearchRef = useRef<HTMLDivElement>(null);
   const editSearchRef = useRef<HTMLDivElement>(null);
@@ -185,6 +253,78 @@ export default function OutsourcingRequests() {
   useEffect(() => {
     fetchList();
   }, [fetchList]);
+
+  useEffect(() => {
+    let active = true;
+    projectService
+      .getAllProjects()
+      .then((response: any) => {
+        const list = Array.isArray(response) ? response : response?.data ?? [];
+        const options = (list as any[]).flatMap((project) => {
+          const id = String(project.id ?? project.projectId ?? project.ProjectId ?? "");
+          const projectName = project.projectName ?? project.ProjectName ?? project.name ?? project.Name;
+          return id && projectName ? [{ id, projectName: String(projectName) }] : [];
+        });
+        if (active) setProjects(options);
+      })
+      .catch((error) => {
+        console.error("Failed to load projects for outsourcing requests", error);
+        toast({
+          title: "Unable to load projects",
+          description: "Projects could not be loaded. Please retry before creating an outsourcing request.",
+          variant: "destructive",
+        });
+      })
+      .finally(() => {
+        if (active) setProjectsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [toast]);
+
+  useEffect(() => {
+    let active = true;
+    setSelectedBomId("");
+    setProjectBoms([]);
+    if (!selectedProjectId) {
+      setBomsLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setBomsLoading(true);
+    bomService
+      .getProjectBom(selectedProjectId)
+      .then((response: any) => {
+        const list = Array.isArray(response) ? response : response?.data ?? [];
+        const options = (list as any[]).flatMap((bom) => {
+          const id = String(bom.bomId ?? bom.BomId ?? bom.id ?? bom.Id ?? "");
+          const name =
+            bom.bomName ?? bom.BomName ?? bom.name ?? bom.Name ?? bom.description ?? bom.Description;
+          return id ? [{ id, name: String(name || `BOM ${id}`) }] : [];
+        });
+        if (active) setProjectBoms(options);
+      })
+      .catch((error) => {
+        console.error("Failed to load BOMs for selected project", error);
+        if (active) {
+          toast({
+            title: "Unable to load BOMs",
+            description: "BOMs for the selected project could not be loaded.",
+            variant: "destructive",
+          });
+        }
+      })
+      .finally(() => {
+        if (active) setBomsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedProjectId, toast]);
 
   const loadCatalog = useCallback(async () => {
     setLoadingCatalog(true);
@@ -290,6 +430,7 @@ export default function OutsourcingRequests() {
       (r) =>
         r.osNo.toLowerCase().includes(q) ||
         r.name.toLowerCase().includes(q) ||
+          r.projectName.toLowerCase().includes(q) ||
         r.createdBy.toLowerCase().includes(q) ||
         r.status.toLowerCase().includes(q)
     );
@@ -323,6 +464,14 @@ export default function OutsourcingRequests() {
   }, [searchTerm]);
 
   const onCreateSubmit = form.handleSubmit(async (data) => {
+    if (!selectedProjectId || !selectedBomId) {
+      toast({
+        title: "Validation",
+        description: "Select both a project and a BOM for this outsourcing request.",
+        variant: "destructive",
+      });
+      return;
+    }
     const validLines = lineItems.filter((l) => l.quantity > 0);
     if (lineItems.length === 0) {
       toast({
@@ -344,6 +493,7 @@ export default function OutsourcingRequests() {
     try {
       await outsourcingRequestService.create({
         name: data.requestName,
+        bomId: Number(selectedBomId),
         description: data.description || undefined,
         items: validLines.map((l) => ({
           itemId: l.itemId,
@@ -352,6 +502,8 @@ export default function OutsourcingRequests() {
       });
       toast({ title: "Success", description: "Outsourcing request created successfully." });
       form.reset();
+      setSelectedProjectId("");
+      setSelectedBomId("");
       setLineItems([]);
       setShowCreatePanel(false);
       fetchList();
@@ -385,6 +537,211 @@ export default function OutsourcingRequests() {
       setViewLineItems([]);
     } finally {
       setViewDetailLoading(false);
+    }
+  };
+
+  const openWorkOrderForm = async (row: OutsourcingRequestRow) => {
+    setWorkOrderRequest(row);
+    setWorkOrderOpen(true);
+    setWorkOrderLoading(true);
+    setWorkOrderLines([]);
+    setWorkOrderLoadError(false);
+    setWorkOrderVendorId("");
+    setWorkOrderDeliveryType("Project");
+    setWorkOrderProjectAddress("");
+    setWorkOrderStoreId("");
+    setWorkOrderFulfilmentDate("");
+    setWorkOrderGstRate("0");
+    setWorkOrderAdvancePaid("0");
+    setWorkOrderPaymentTerms("");
+
+    try {
+      const [detailResponse, vendorsResponse, storesResponse] = await Promise.all([
+        outsourcingRequestService.getById(row.id),
+        vendorService.getAll(),
+        storeService.getAllStores(),
+      ]);
+      const detail = (detailResponse as any)?.data ?? detailResponse;
+      const detailRows = Array.isArray(detail) ? detail : detail?.items ?? detail?.Items ?? [];
+      const vendors = Array.isArray(vendorsResponse) ? vendorsResponse : [];
+      const storeRows = Array.isArray(storesResponse)
+        ? storesResponse
+        : (storesResponse as any)?.data ?? (storesResponse as any)?.items ?? [];
+
+      setWorkOrderVendors(vendors.filter((vendor) => vendor.status?.toLowerCase() === "active"));
+      setWorkOrderStores(
+        (storeRows as any[]).flatMap((store) => {
+          const id = Number(store.id ?? store.Id ?? store.storeId ?? store.StoreId);
+          if (!Number.isSafeInteger(id) || id <= 0) return [];
+          const name = store.storeName ?? store.StoreName ?? store.name ?? store.Name ?? `Store ${id}`;
+          const address = [
+            store.storeAddress ?? store.StoreAddress,
+            store.storeCity ?? store.StoreCity,
+            store.storeState ?? store.StoreState,
+            store.pincode ?? store.Pincode,
+          ]
+            .filter((part) => part != null && String(part).trim())
+            .map(String)
+            .join(", ");
+          return [{ id, name: String(name), address }];
+        }),
+      );
+
+      const firstDetail = detailRows[0];
+      setWorkOrderProjectAddress(
+        firstDetail?.projectAddress ??
+          firstDetail?.ProjectAddress ??
+          "",
+      );
+      setWorkOrderLines(
+        (detailRows as any[]).map((item, index) => {
+          const requestedQty = Number(item.qty ?? item.Qty ?? 0);
+          return {
+            id: Number(item.id ?? item.Id ?? index),
+            itemId: Number(item.itemId ?? item.ItemId),
+            itemName: item.name ?? item.Name ?? `Item ${item.itemId ?? item.ItemId ?? index + 1}`,
+            unit: item.uom ?? item.UOM ?? item.unit ?? item.Unit,
+            requestedQty,
+            pendingQty: Number(item.pendingQty ?? item.PendingQty ?? requestedQty),
+            allottedQty: Number(item.pendingQty ?? item.PendingQty ?? requestedQty),
+            unitPrice: "",
+            discountPercent: "0",
+          };
+        }),
+      );
+    } catch (error: any) {
+      console.error("Failed to load work order form data", error);
+      setWorkOrderLoadError(true);
+      toast({
+        title: "Unable to start work order",
+        description:
+          error?.response?.data?.message ||
+          error?.message ||
+          "Could not load the outsourcing request, vendor, or delivery location details.",
+        variant: "destructive",
+      });
+    } finally {
+      setWorkOrderLoading(false);
+    }
+  };
+
+  const updateWorkOrderLine = (id: number, field: "allottedQty" | "unitPrice" | "discountPercent", value: string) => {
+    setWorkOrderLines((lines) =>
+      lines.map((line) =>
+        line.id === id
+          ? {
+              ...line,
+              [field]: field === "allottedQty"               ? Math.max(0, Math.trunc(Number(value) || 0)) : value,
+            }
+          : line,
+      ),
+    );
+  };
+
+  const workOrderSubtotal = workOrderLines.reduce((total, line) => {
+    const quantity = Number(line.allottedQty) || 0;
+    const price = Number(line.unitPrice) || 0;
+    const discount = Number(line.discountPercent) || 0;
+    return total + Math.round((price * quantity * (1 - discount / 100) + Number.EPSILON) * 100) / 100;
+  }, 0);
+  const workOrderComponentRate = (Number(workOrderGstRate) || 0) / 2;
+  const workOrderCgst = Math.round((workOrderSubtotal * workOrderComponentRate / 100 + Number.EPSILON) * 100) / 100;
+  const workOrderSgst = workOrderCgst;
+  const workOrderTotal = workOrderSubtotal + workOrderCgst + workOrderSgst;
+
+  const submitWorkOrder = async () => {
+    if (!workOrderRequest || workOrderLoading || workOrderSaving) return;
+    if (!workOrderVendorId || !workOrderFulfilmentDate) {
+      toast({
+        title: "Missing information",
+        description: "Select a vendor and fulfilment date.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (workOrderDeliveryType === "Store" && !workOrderStoreId) {
+      toast({
+        title: "Missing delivery location",
+        description: "Select a store for delivery.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const items = workOrderLines
+      .filter((line) => line.allottedQty > 0)
+      .map((line) => ({
+        outsourceRequestItemId: line.id,
+        itemId: line.itemId,
+        allottedQty: Number(line.allottedQty),
+        unitPrice: Number(line.unitPrice),
+        discountPercent: Number(line.discountPercent),
+      }));
+    if (items.length === 0) {
+      toast({
+        title: "No items selected",
+        description: "Allocate a quantity for at least one item.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (workOrderLines.some((line) =>
+      line.allottedQty > line.pendingQty ||
+      (line.allottedQty > 0 &&
+        (!Number.isFinite(Number(line.unitPrice)) ||
+          Number(line.unitPrice) <= 0 ||
+          !Number.isFinite(Number(line.discountPercent)) ||
+          Number(line.discountPercent) < 0 ||
+          Number(line.discountPercent) > 100))
+    )) {
+      toast({
+        title: "Check item quantities and pricing",
+        description: "Order quantities must not exceed pending quantities, unit prices must be positive, and discounts must be 0–100%.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const advancePaidAmount = Number(workOrderAdvancePaid);
+    if (!Number.isFinite(advancePaidAmount) || advancePaidAmount < 0 || advancePaidAmount > workOrderTotal) {
+      toast({
+        title: "Invalid advance amount",
+        description: "Advance paid must be between zero and the order total including GST.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setWorkOrderSaving(true);
+    try {
+      await workOrderGenerationService.createFromOutsourceRequest({
+        outsourceRequestId: Number(workOrderRequest.id),
+        vendorId: Number(workOrderVendorId),
+        deliveryLocationType: workOrderDeliveryType,
+        storeId: workOrderDeliveryType === "Store" ? Number(workOrderStoreId) : undefined,
+        fulfilmentDate: workOrderFulfilmentDate,
+        gstRate: Number(workOrderGstRate) || 0,
+        cgstRate: workOrderComponentRate,
+        sgstRate: workOrderComponentRate,
+        advancePaidAmount,
+        paymentTerms: workOrderPaymentTerms.trim() || undefined,
+        description: workOrderRequest.name,
+        items,
+      });
+      toast({ title: "Work order created", description: "The work order is now available on the Work Orders page." });
+      setWorkOrderOpen(false);
+      navigate("/work-orders");
+    } catch (error: any) {
+      console.error("Failed to create work order from outsourcing request", error);
+      toast({
+        title: "Unable to create work order",
+        description:
+          error?.response?.data?.message ||
+          error?.response?.data ||
+          error?.message ||
+          "Please review the request and try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setWorkOrderSaving(false);
     }
   };
 
@@ -494,7 +851,7 @@ export default function OutsourcingRequests() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Outsourcing Request</h1>
@@ -511,6 +868,7 @@ export default function OutsourcingRequests() {
               form.reset();
               setLineItems([]);
               setItemQuery("");
+              setSelectedProjectId("");
             }
           }}
         >
@@ -547,6 +905,54 @@ export default function OutsourcingRequests() {
                       </FormItem>
                     )}
                   />
+                  <div className="space-y-2">
+                    <FormLabel>Project *</FormLabel>
+                    <Select
+                      value={selectedProjectId}
+                      onValueChange={setSelectedProjectId}
+                      disabled={projectsLoading || saving}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder={projectsLoading ? "Loading projects..." : "Select project"} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {projects.map((project) => (
+                          <SelectItem key={project.id} value={project.id}>
+                            {project.projectName}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <FormLabel>BOM *</FormLabel>
+                    <Select
+                      value={selectedBomId}
+                      onValueChange={setSelectedBomId}
+                      disabled={!selectedProjectId || bomsLoading || saving}
+                    >
+                      <SelectTrigger>
+                        <SelectValue
+                          placeholder={
+                            !selectedProjectId
+                              ? "Select a project first"
+                              : bomsLoading
+                                ? "Loading BOMs..."
+                                : projectBoms.length
+                                  ? "Select BOM"
+                                  : "No BOMs for this project"
+                          }
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {projectBoms.map((bom) => (
+                          <SelectItem key={bom.id} value={bom.id}>
+                            {bom.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </div>
                 <FormField
                   control={form.control}
@@ -665,12 +1071,12 @@ export default function OutsourcingRequests() {
         </Card>
       )}
 
-      <Card className="glass-card">
+      <Card className="order-2 glass-card">
         <CardHeader className="flex flex-row items-center justify-between gap-4 border-b border-border bg-muted/40 px-5 py-4">
           <CardTitle>Outsourcing Requests</CardTitle>
           <div className="relative w-full sm:w-72">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input placeholder="Search by OS no, name, creator, status..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="h-9 pl-9" />
+            <Input placeholder="Search by OS no, project, name, creator, status..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="h-9 pl-9" />
           </div>
         </CardHeader>
         <CardContent className="p-0">
@@ -691,6 +1097,7 @@ export default function OutsourcingRequests() {
                         <ArrowUpDown className="ml-2 h-4 w-4" />
                       </Button>
                     </TableHead>
+                    <TableHead className="h-12">Project</TableHead>
                     <TableHead className="h-12">
                       <Button
                         variant="ghost"
@@ -738,6 +1145,7 @@ export default function OutsourcingRequests() {
                   {sortedRows.map((row) => (
                     <TableRow key={row.id} className="border-b border-border/50 hover:bg-muted/50">
                       <TableCell className="font-medium">{row.osNo}</TableCell>
+                      <TableCell>{row.projectName || (row.projectId ? `Project ${row.projectId}` : "—")}</TableCell>
                       <TableCell>{row.name}</TableCell>
                       <TableCell>{row.createdBy}</TableCell>
                       <TableCell>
@@ -750,6 +1158,16 @@ export default function OutsourcingRequests() {
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center justify-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            onClick={() => void openWorkOrderForm(row)}
+                            aria-label="Create work order"
+                            title="Create work order"
+                          >
+                            <Hammer className="h-4 w-4" />
+                          </Button>
                           <Button
                             variant="ghost"
                             size="icon"
@@ -1044,6 +1462,340 @@ export default function OutsourcingRequests() {
           </Form>
         </DialogContent>
       </Dialog>
+
+      {workOrderOpen && workOrderRequest && (
+        <Card className="order-1 glass-card border-primary/20">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <CardTitle className="text-lg">
+                  Generate Work Order
+                </CardTitle>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Create a vendor order from outsourcing request {workOrderRequest.osNo}.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={() => setWorkOrderOpen(false)}
+                disabled={workOrderSaving}
+                aria-label="Close work order form"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <div className="grid gap-3 rounded-lg border bg-muted/30 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <p className="text-muted-foreground">Request</p>
+                <p className="font-medium">{workOrderRequest.osNo}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Request Name</p>
+                <p className="font-medium">{workOrderRequest.name || "—"}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Project</p>
+                <p className="font-medium">{workOrderRequest.projectName || "—"}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">BOM</p>
+                <p className="font-medium">
+                  {workOrderRequest.bomId ? `BOM #${workOrderRequest.bomId}` : "—"}
+                </p>
+              </div>
+            </div>
+
+            {workOrderLoading ? (
+              <div className="rounded-md border py-10 text-center text-sm text-muted-foreground">
+                Loading request items, vendors, and delivery locations...
+              </div>
+            ) : workOrderLoadError ? (
+              <div className="rounded-md border border-destructive/30 bg-destructive/5 px-4 py-6 text-center">
+                <p className="font-medium">Unable to load work order details.</p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Check the request and API connection, then try again.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="mt-4"
+                  onClick={() => void openWorkOrderForm(workOrderRequest)}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : (
+              <>
+                <section className="space-y-3">
+                  <h3 className="font-semibold">Order Details</h3>
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <div className="space-y-2">
+                      <Label>Vendor *</Label>
+                      <Select
+                        value={workOrderVendorId}
+                        onValueChange={setWorkOrderVendorId}
+                        disabled={workOrderSaving}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select vendor" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {workOrderVendors.map((vendor) => (
+                            <SelectItem key={vendor.id} value={String(vendor.id)}>
+                              {vendor.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Fulfilment Date *</Label>
+                      <Input
+                        type="date"
+                        value={workOrderFulfilmentDate}
+                        onChange={(event) => setWorkOrderFulfilmentDate(event.target.value)}
+                        disabled={workOrderSaving}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Delivery Location</Label>
+                      <Select
+                        value={workOrderDeliveryType}
+                        onValueChange={(value: "Project" | "Store") => {
+                          setWorkOrderDeliveryType(value);
+                          setWorkOrderStoreId("");
+                        }}
+                        disabled={workOrderSaving}
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="Project">Project</SelectItem>
+                          <SelectItem value="Store">Store</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {workOrderDeliveryType === "Project" ? (
+                      <div className="space-y-2 sm:col-span-2">
+                        <Label>Project Delivery Address</Label>
+                        <p className="min-h-10 rounded-md border bg-muted/30 px-3 py-2 text-sm">
+                          {workOrderProjectAddress || "No project address is available. Select a store instead."}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2 sm:col-span-2">
+                        <Label>Store *</Label>
+                        <Select
+                          value={workOrderStoreId}
+                          onValueChange={setWorkOrderStoreId}
+                          disabled={workOrderSaving}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select delivery store" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {workOrderStores.map((store) => (
+                              <SelectItem key={store.id} value={String(store.id)}>
+                                {store.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        {workOrderStores.find((store) => String(store.id) === workOrderStoreId)?.address && (
+                          <p className="text-xs text-muted-foreground">
+                            {workOrderStores.find((store) => String(store.id) === workOrderStoreId)?.address}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    <div className="space-y-2">
+                      <Label>GST Rate (%)</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.01"
+                        value={workOrderGstRate}
+                        onChange={(event) => setWorkOrderGstRate(event.target.value)}
+                        disabled={workOrderSaving}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Advance Paid</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={workOrderAdvancePaid}
+                        onChange={(event) => setWorkOrderAdvancePaid(event.target.value)}
+                        disabled={workOrderSaving}
+                      />
+                    </div>
+                    <div className="space-y-2 sm:col-span-2 lg:col-span-3">
+                      <Label>Payment Terms</Label>
+                      <Textarea
+                        rows={2}
+                        placeholder="Enter payment terms"
+                        value={workOrderPaymentTerms}
+                        onChange={(event) => setWorkOrderPaymentTerms(event.target.value)}
+                        disabled={workOrderSaving}
+                      />
+                    </div>
+                  </div>
+                </section>
+
+                <section className="space-y-3">
+                  <h3 className="font-semibold">Work Order Items</h3>
+                  <div className="overflow-hidden rounded-md border">
+                    <div className="overflow-x-auto">
+                      <Table className="min-w-[1100px]">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Item</TableHead>
+                            <TableHead>UOM</TableHead>
+                            <TableHead className="text-right">Requested Qty</TableHead>
+                            <TableHead className="text-right">Pending Qty</TableHead>
+                            <TableHead className="w-28 text-right">Order Qty</TableHead>
+                            <TableHead className="w-32 text-right">Vendor Price</TableHead>
+                            <TableHead className="w-28 text-right">Discount %</TableHead>
+                            <TableHead className="text-right">Row Total</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {workOrderLines.map((line) => {
+                            const lineTotal =
+                              Math.round(
+                                (Number(line.unitPrice || 0) *
+                                  line.allottedQty *
+                                  (1 - Number(line.discountPercent || 0) / 100) +
+                                  Number.EPSILON) *
+                                  100,
+                              ) / 100;
+                            return (
+                              <TableRow key={line.id}>
+                                <TableCell className="font-medium">{line.itemName}</TableCell>
+                                <TableCell>{line.unit || "—"}</TableCell>
+                                <TableCell className="text-right">{line.requestedQty}</TableCell>
+                                <TableCell className="text-right">{line.pendingQty}</TableCell>
+                                <TableCell>
+                                  <Input
+                                    type="number"
+                                    min={0}
+                                    max={line.pendingQty}
+                                    step={1}
+                                    className="ml-auto w-24 text-right"
+                                    value={line.allottedQty}
+                                    onChange={(event) =>
+                                      updateWorkOrderLine(line.id, "allottedQty", event.target.value)
+                                    }
+                                    disabled={workOrderSaving || line.pendingQty <= 0}
+                                  />
+                                </TableCell>
+                                <TableCell>
+                                  <Input
+                                    type="number"
+                                    min={0.01}
+                                    step="0.01"
+                                    className="ml-auto w-28 text-right"
+                                    value={line.unitPrice}
+                                    onChange={(event) =>
+                                      updateWorkOrderLine(line.id, "unitPrice", event.target.value)
+                                    }
+                                    disabled={workOrderSaving || line.allottedQty <= 0}
+                                  />
+                                </TableCell>
+                                <TableCell>
+                                  <Input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    step="0.01"
+                                    className="ml-auto w-24 text-right"
+                                    value={line.discountPercent}
+                                    onChange={(event) =>
+                                      updateWorkOrderLine(line.id, "discountPercent", event.target.value)
+                                    }
+                                    disabled={workOrderSaving || line.allottedQty <= 0}
+                                  />
+                                </TableCell>
+                                <TableCell className="text-right tabular-nums">{lineTotal.toFixed(2)}</TableCell>
+                              </TableRow>
+                            );
+                          })}
+                          {workOrderLines.length === 0 && (
+                            <TableRow>
+                              <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
+                                No outsourcing request items are available.
+                              </TableCell>
+                            </TableRow>
+                          )}
+                        </TableBody>
+                      </Table>
+                    </div>
+                    <div className="border-t bg-muted/20 px-4 py-4">
+                      <div className="ml-auto w-full space-y-2 text-sm sm:max-w-sm">
+                        <div className="flex justify-between gap-4">
+                          <span>Total Amount</span>
+                          <span className="tabular-nums">{workOrderSubtotal.toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between gap-4">
+                          <span>CGST ({workOrderComponentRate}%)</span>
+                          <span className="tabular-nums">{workOrderCgst.toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between gap-4">
+                          <span>SGST ({workOrderComponentRate}%)</span>
+                          <span className="tabular-nums">{workOrderSgst.toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between gap-4 border-t pt-2 font-semibold">
+                          <span>Net Amount</span>
+                          <span className="tabular-nums">{workOrderTotal.toFixed(2)}</span>
+                        </div>
+                        <p className="text-right text-xs text-muted-foreground">
+                          {amountInWords(workOrderTotal)}
+                        </p>
+                        <div className="flex justify-between gap-4">
+                          <span>Advance Paid</span>
+                          <span className="tabular-nums">
+                            {(Number(workOrderAdvancePaid) || 0).toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-4 font-medium">
+                          <span>Balance Due</span>
+                          <span className="tabular-nums">
+                            {(workOrderTotal - (Number(workOrderAdvancePaid) || 0)).toFixed(2)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <div className="flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:justify-end">
+                  <Button
+                    variant="outline"
+                    onClick={() => setWorkOrderOpen(false)}
+                    disabled={workOrderSaving}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    onClick={() => void submitWorkOrder()}
+                    disabled={workOrderLoading || workOrderSaving || workOrderLines.length === 0}
+                  >
+                    {workOrderSaving ? "Creating..." : "Create Work Order"}
+                  </Button>
+                </div>
+              </>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Delete */}
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>

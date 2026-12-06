@@ -154,7 +154,7 @@ const Table = React.forwardRef<
           return React.cloneElement(cell as GridElement, {
             className: cn(
               cell.props.className,
-              isAction && "sticky right-0 z-20 border-l border-white/20 bg-[hsl(220_70%_28%)] shadow-[-8px_0_12px_-8px_hsl(var(--foreground)/0.35)]",
+              isAction && "w-px whitespace-nowrap sticky right-0 z-20 border-l border-white/20 bg-[hsl(220_70%_28%)] shadow-[-8px_0_12px_-8px_hsl(var(--foreground)/0.35)]",
               canSort && "cursor-pointer select-none"
             ),
             "aria-sort": canSort && isSorted
@@ -200,7 +200,7 @@ const Table = React.forwardRef<
             ? React.cloneElement(cell as GridElement, {
                 className: cn(
                   cell.props.className,
-                  "sticky right-0 z-10 border-l border-border bg-card shadow-[-8px_0_12px_-8px_hsl(var(--foreground)/0.25)]"
+                  "w-px whitespace-nowrap sticky right-0 z-10 border-l border-border bg-card shadow-[-8px_0_12px_-8px_hsl(var(--foreground)/0.25)]"
                 ),
               })
             : cell

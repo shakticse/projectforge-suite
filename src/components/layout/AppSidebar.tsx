@@ -1,5 +1,7 @@
+import type { MouseEvent } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { authService } from "@/services/authService";
+import { getAllowedMenuNames, hasMenuPermission } from "@/lib/menuPermissions";
 import {
   LayoutDashboard,
   FolderOpen,
@@ -55,6 +57,7 @@ const getMenuItems = (userRole: string) => {
     { title: "Service Order", url: "/", icon: CogIcon },
     { title: "Work Request", url: "/work-requests", icon: ClipboardList },
     { title: "Work Order", url: "/work-orders", icon: ClipboardList },
+    { title: "Return Schedule", url: "/return-schedule", icon: ClipboardList },
     { title: "Intra-Store Allocation", url: "/material-request", icon: Building2 },
     { title: "MRN List/Challan", url: "/mrn-list", icon: ReceiptTextIcon },
     { title: "Vehicle Request", url: "/vehicle-request", icon: Truck },
@@ -150,9 +153,9 @@ export function AppSidebar() {
   let menuItems = getMenuItems(user?.role || '');
 
   // If permissions are available on the user, filter menu items to allowed ones
-  const allowedMenuNames: string[] = (user as any)?.allowedMenuNames || [];
+  const allowedMenuNames = getAllowedMenuNames(user);
   if (allowedMenuNames.length > 0) {
-    menuItems = menuItems.filter(item => allowedMenuNames.includes(item.title));
+    menuItems = menuItems.filter(item => hasMenuPermission(allowedMenuNames, item.title));
   }
 
   const isActive = (path: string) => {
@@ -161,9 +164,13 @@ export function AppSidebar() {
   };
 
   // Function to handle menu item click and auto-close mobile menu
-  const handleMenuClick = () => {
+  const handleMenuClick = (event: MouseEvent<HTMLAnchorElement>, targetPath: string) => {
     if (isMobile) {
       setOpenMobile(false);
+    }
+    if (location.pathname === targetPath) {
+      event.preventDefault();
+      window.location.reload();
     }
   };
 
@@ -231,7 +238,7 @@ export function AppSidebar() {
                         to={item.url} 
                         end={item.url === "/"} 
                         className={getNavClassName}
-                        onClick={handleMenuClick}
+                        onClick={(event) => handleMenuClick(event, item.url)}
                       >
                         <item.icon className="h-5 w-5 flex-shrink-0" />
                         <span
@@ -261,7 +268,7 @@ export function AppSidebar() {
                       <NavLink 
                         to="/settings" 
                         className={getNavClassName}
-                        onClick={handleMenuClick}
+                        onClick={(event) => handleMenuClick(event, "/settings")}
                       >
                         <Settings className="h-5 w-5 flex-shrink-0" />
                         <span

@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { mfaService } from '@/services/mfaService';
+import { authService } from '@/services/authService';
 import { toast } from 'sonner';
 import { roleService } from '@/services/roleService';
 import { Link } from "react-router-dom";
@@ -48,7 +49,7 @@ const MfaVerify = () => {
     setIsLoading(true);
     try {
       const res = await mfaService.verifyCode(mfaUser, code);
-        const { token, name, email, role, department, avatar, storeId } = res;
+        const { token, refreshToken, name, email, role, department, avatar, storeId } = res;
         if (token) {
             const user = {
             name: name,
@@ -58,6 +59,7 @@ const MfaVerify = () => {
             storeId: storeId,
             avatar: avatar
             };
+            authService.setSession(token, user, refreshToken);
             // Fetch role permissions and menus to build allowed paths (best-effort)
             try {
             const menus: any = await roleService.getAllMenu();
@@ -96,10 +98,7 @@ const MfaVerify = () => {
             // best-effort: if fetching menu/permissions fails, don't block login
             console.warn('Failed to fetch role permissions on login', e);
             }
-            console.log(token);
-            console.log(user);
-            localStorage.setItem('auth_token', token);
-            localStorage.setItem('user', JSON.stringify(user));
+            authService.setSession(token, user, refreshToken);
             sessionStorage.removeItem('mfa_pending');
             toast.success('MFA verification successful. You are now signed in.');
             //return { token, user };
@@ -107,6 +106,7 @@ const MfaVerify = () => {
         }
         else {
             localStorage.removeItem('auth_token');
+            localStorage.removeItem('refresh_token');
             localStorage.removeItem('user');
             toast.error('Login Failed');
             setAttemptsLeft(prev => (prev === null ? 2 : prev - 1));

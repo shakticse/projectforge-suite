@@ -1,14 +1,15 @@
 import { ReactNode } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { authService } from '@/services/authService';
+import { getAllowedMenuNames, hasMenuPermission } from '@/lib/menuPermissions';
 
 interface ProtectedRouteProps {
   children: ReactNode;
 }
 
 export function ProtectedRoute({ children }: ProtectedRouteProps) {
-  const navigate = useNavigate();
+  const location = useLocation();
   const { isAuthenticated, isLoading } = useAuth();
 
   // While auth state is being determined, render nothing (avoid flash)
@@ -25,7 +26,7 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
   // Check permissions for this route (if user has allowed menus)
   try {
     const currentUser = authService.getCurrentUser();
-    const allowedMenuNames: string[] = (currentUser as any)?.allowedMenuNames || [];
+    const allowedMenuNames = getAllowedMenuNames(currentUser);
 
     // Map path prefixes to menu titles (should match sidebar titles)
     const PATH_MENU_MAP: Array<{ path: string; title: string }> = [
@@ -35,7 +36,8 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
       { path: '/inventory', title: 'Inventory' },
       { path: '/vendors', title: 'Vendors' },
       { path: '/purchase-requests', title: 'Purchase Request' },
-      { path: '/outsourcing-requests', title: 'Outsourcing Request' },
+      { path: '/outsourcing-requests', title: 'Outsourcing Requests' },
+      { path: '/return-schedule', title: 'Return Schedule' },
       { path: '/purchase-orders', title: 'Purchase Orders' },
       { path: '/bom', title: 'Bill of Materials' },
       { path: '/bom-action', title: 'BOM Allocation' },
@@ -52,16 +54,17 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
       { path: '/settings', title: 'Settings' },
     ];
 
-    const pathname = window.location.pathname;
-    const matched = PATH_MENU_MAP.find(m => pathname === '/' ? m.path === '/' : pathname.startsWith(m.path));
+    const pathname = location.pathname;
+    const matched = pathname === '/'
+      ? PATH_MENU_MAP.find((menu) => menu.path === '/')
+      : PATH_MENU_MAP
+          .filter((menu) => menu.path !== '/' && pathname.startsWith(menu.path))
+          .sort((first, second) => second.path.length - first.path.length)[0];
 
-    if (matched && allowedMenuNames.length > 0 && !allowedMenuNames.includes(matched.title)) {
+    if (matched && allowedMenuNames.length > 0 && !hasMenuPermission(allowedMenuNames, matched.title)) {
       // User doesn't have permission for this route
       console.warn('ProtectedRoute: Access denied to', pathname, 'for user', currentUser?.email);
-      if (pathname !== '/access-denied') {
-        navigate('/access-denied', { replace: true });
-      }
-      return null;
+      return <Navigate to="/access-denied" replace />;
     }
   } catch (e) {
     console.warn('ProtectedRoute: permission check failed', e);

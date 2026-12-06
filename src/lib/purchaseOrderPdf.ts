@@ -44,7 +44,7 @@ const formatAmount = (value: number) =>
     maximumFractionDigits: 2,
   });
 
-const amountInWords = (value: number) => {
+export const amountInWords = (value: number) => {
   const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
   const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
   const twoDigits = (number: number) =>
@@ -52,9 +52,11 @@ const amountInWords = (value: number) => {
   const threeDigits = (number: number) =>
     number >= 100 ? `${twoDigits(Math.floor(number / 100))} Hundred${number % 100 ? ` ${twoDigits(number % 100)}` : ""}` : twoDigits(number);
 
-  const rounded = Math.round(Number(value || 0));
-  if (rounded === 0) return "Zero Rupees Only";
-  let remainder = rounded;
+  const amountInPaise = Math.round(Math.abs(Number(value || 0)) * 100);
+  const rupees = Math.floor(amountInPaise / 100);
+  const paise = amountInPaise % 100;
+  if (rupees === 0 && paise === 0) return "Zero Rupees Only";
+  let remainder = rupees;
   const parts: string[] = [];
   const sections = [
     [10000000, "Crore"],
@@ -67,7 +69,8 @@ const amountInWords = (value: number) => {
     remainder %= Number(base);
   });
   if (remainder) parts.push(threeDigits(remainder));
-  return `Indian Rupees ${parts.join(" ")} Only`;
+  const paiseWords = paise ? ` and ${threeDigits(paise)} Paise` : "";
+  return `Indian Rupees ${parts.join(" ") || "Zero"}${paiseWords} Only`;
 };
 
 export const createPurchaseOrderPdf = (
@@ -210,31 +213,31 @@ export const createPurchaseOrderPdf = (
     addText(formatAmount(item.totalPrice), 580, y, { size: 7, align: "right" });
   });
 
-  let summaryTop = tableTop - headerHeight - itemRowCount * rowHeight;
+  const summaryTop = tableTop - headerHeight - itemRowCount * rowHeight;
   rect(left, summaryTop - 18, width, 18);
-  addText("Total", left + 8, summaryTop - 12, { size: 8, font: "F2" });
+  addText("Gross Amount", left + 8, summaryTop - 12, { size: 8, font: "F2" });
   const goodsTotal = items.reduce((sum, item) => sum + Number(item.totalPrice || 0), 0);
   addText(formatAmount(goodsTotal), 580, summaryTop - 12, { size: 8, font: "F2", align: "right" });
 
-  rect(left, summaryTop - 90, width, 72);
-  line(348, summaryTop - 90, 348, summaryTop - 18);
+  rect(left, summaryTop - 110, width, 92);
+  line(348, summaryTop - 110, 348, summaryTop - 18);
   addText(`Delivery At: ${purchaseOrder.deliveryAddress || purchaseOrder.projectName || "-"}`, left + 8, summaryTop - 30, { size: 8, font: "F2" });
-  addText(`Freight Charges: -`, 360, summaryTop - 30, { size: 8, font: "F2" });
-  addText(`CGST: -`, 360, summaryTop - 48, { size: 8, font: "F2" });
-  addText(`SGST: -`, 360, summaryTop - 66, { size: 8, font: "F2" });
-  addText(`Net Amount: ${formatAmount(purchaseOrder.totalAmount)}`, 360, summaryTop - 84, { size: 8, font: "F2" });
+  addText(`Freight Charges: ${formatAmount(purchaseOrder.freightCharges)}`, 360, summaryTop - 30, { size: 8, font: "F2" });
+  addText(`CGST: ${formatAmount(purchaseOrder.cgstAmount)}`, 360, summaryTop - 48, { size: 8, font: "F2" });
+  addText(`SGST: ${formatAmount(purchaseOrder.sgstAmount)}`, 360, summaryTop - 66, { size: 8, font: "F2" });
+  addText(`Net Amount: ${formatAmount(purchaseOrder.netAmount)}`, 360, summaryTop - 84, { size: 8, font: "F2" });
 
-  const bottomTop = summaryTop - 96;
+  const bottomTop = summaryTop - 114;
   rect(left, bottomTop - 38, width, 38);
-  const amountWords = amountInWords(purchaseOrder.totalAmount);
-  const amountWordLines = wrap(`Amount Chargeable (In Words): ${amountWords}`, 82);
+  const amountWordsText = amountInWords(purchaseOrder.netAmount);
+  const amountWordLines = wrap(`Amount Chargeable (In Words): ${amountWordsText}`, 82);
   amountWordLines.slice(0, 2).forEach((text, index) =>
     addText(text, left + 8, bottomTop - 12 - index * 10, { size: 7, font: "F2" }),
   );
 
-  rect(left, bottomTop - 92, width, 54);
+  rect(left, bottomTop - 86, width, 48);
   const terms = wrap(purchaseOrder.termsAndConditions || "-", 118);
-  addText(`Special Remarks: (Terms & Conditions): ${terms.slice(0, 3).join(" ")}`, left + 8, bottomTop - 50, { size: 7, font: "F2" });
+  addText(`Special Remarks: (Terms & Conditions): ${terms.slice(0, 3).join(" ")}`, left + 8, bottomTop - 44, { size: 7, font: "F2" });
 
   rect(left, 30, width, 46);
   addText("Entered By", left + 8, 58, { size: 8, font: "F2" });

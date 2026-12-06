@@ -25,6 +25,7 @@ interface BOMConsolidateItem {
   total_allotted_qty?: number;
   totalAllottedQty?: number;
   allottedQty?: number;
+  storeAllocatedQty?: number;
   purchasedQty?: number;
   purchased?: number;
   fabricationQty?: number;
@@ -134,7 +135,7 @@ function getTotalQty(item: BOMConsolidateItem): number {
 }
 
 function getTotalAllottedQty(item: BOMConsolidateItem): number {
-  return item.allottedQty ?? 0;
+  return item.storeAllocatedQty ?? item.allottedQty ?? 0;
 }
 
 function getTotalPurchasedQty(item: BOMConsolidateItem): number {
@@ -539,7 +540,7 @@ export default function BOMConsolidateDetails() {
                     onClick={() => handleSort('total_allotted_qty')}
                   >
                     <div className="flex items-center justify-end space-x-1">
-                      <span>Allotted Qty</span>
+                      <span>In-House Qty</span>
                       {getSortIcon('total_allotted_qty')}
                     </div>
                   </TableHead>

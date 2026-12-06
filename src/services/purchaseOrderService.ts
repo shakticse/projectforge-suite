@@ -5,6 +5,8 @@ export interface PurchaseOrderCreationItem {
   itemId: number;
   allottedQty: number;
   vendorPrice: number;
+  gstRate: number;
+  discountPercent: number;
 }
 
 export interface PurchaseOrderCreationPayload {
@@ -15,6 +17,9 @@ export interface PurchaseOrderCreationPayload {
   description?: string;
   deliveryLocationType: "Project" | "Store";
   storeId?: number;
+  freightCharges: number;
+  cgstAmount: number;
+  sgstAmount: number;
   name: string;
   items: PurchaseOrderCreationItem[];
 }
@@ -27,9 +32,9 @@ export interface PurchaseOrderItemRecord {
   quantity: number;
   vendorPrice: number;
   totalPrice: number;
-  hsnCode?: string | null;
   gstRate?: number | null;
   discountPercent?: number | null;
+  hsnCode?: string | null;
   name?: string | null;
   description?: string | null;
   uom?: string | null;
@@ -61,6 +66,10 @@ export interface PurchaseOrderRecord {
   termsAndConditions?: string | null;
   itemCount: number;
   totalAmount: number;
+  freightCharges: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  netAmount: number;
   items: PurchaseOrderItemRecord[];
 }
 

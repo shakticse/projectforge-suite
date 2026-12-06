@@ -370,6 +370,8 @@ export default function PurchaseOrders() {
                         <TableHead className="text-right">Quantity</TableHead>
                         <TableHead>Unit</TableHead>
                         <TableHead className="text-right">Vendor Price</TableHead>
+                        <TableHead className="text-right">GST Rate</TableHead>
+                        <TableHead className="text-right">Discount %</TableHead>
                         <TableHead className="text-right">Total Price</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -380,12 +382,30 @@ export default function PurchaseOrders() {
                           <TableCell className="text-right">{item.quantity}</TableCell>
                           <TableCell>{item.unit || "-"}</TableCell>
                           <TableCell className="text-right">INR {item.vendorPrice.toLocaleString()}</TableCell>
+                          <TableCell className="text-right">{Number(item.gstRate ?? 0).toFixed(2)}%</TableCell>
+                          <TableCell className="text-right">{Number(item.discountPercent ?? 0).toFixed(2)}%</TableCell>
                           <TableCell className="text-right">INR {item.totalPrice.toLocaleString()}</TableCell>
                         </TableRow>
                       ))}
                       <TableRow>
-                        <TableCell colSpan={4} className="text-right font-semibold">Total ({selectedPO.itemCount} items)</TableCell>
+                        <TableCell colSpan={6} className="text-right font-semibold">Gross Amount ({selectedPO.itemCount} items)</TableCell>
                         <TableCell className="text-right font-bold">INR {selectedPO.totalAmount.toLocaleString()}</TableCell>
+                      </TableRow>
+                      <TableRow>
+                        <TableCell colSpan={6} className="text-right">Freight Charges</TableCell>
+                        <TableCell className="text-right">INR {selectedPO.freightCharges.toLocaleString()}</TableCell>
+                      </TableRow>
+                      <TableRow>
+                        <TableCell colSpan={6} className="text-right">CGST</TableCell>
+                        <TableCell className="text-right">INR {selectedPO.cgstAmount.toLocaleString()}</TableCell>
+                      </TableRow>
+                      <TableRow>
+                        <TableCell colSpan={6} className="text-right">SGST</TableCell>
+                        <TableCell className="text-right">INR {selectedPO.sgstAmount.toLocaleString()}</TableCell>
+                      </TableRow>
+                      <TableRow>
+                        <TableCell colSpan={6} className="text-right font-semibold">Net Amount</TableCell>
+                        <TableCell className="text-right font-bold">INR {selectedPO.netAmount.toLocaleString()}</TableCell>
                       </TableRow>
                     </TableBody>
                   </Table>

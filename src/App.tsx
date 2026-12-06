@@ -39,9 +39,11 @@ import RoleManagement from "./pages/RoleManagement";
 import AccessDenied from "./pages/AccessDenied";
 import MfaVerify from "./pages/MfaVerify";
 import NotFound from "./pages/NotFound";
+import CreateReturnSchedule from "./pages/CreateReturnSchedule";
 import { useNavigate } from 'react-router-dom';
 import { setNavigate } from './lib/navigateRef';
 import { useEffect } from "react";
+import { toast } from "sonner";
 
 const queryClient = new QueryClient();
 
@@ -51,6 +53,17 @@ function NavigationRegistrar() {
   useEffect(() => {
     setNavigate(navigate); // ✅ Registers the real navigate function
   }, [navigate]);
+
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      toast.error("Session expired", {
+        description: "Please sign in again to continue.",
+      });
+    };
+
+    window.addEventListener("app:session-expired", handleSessionExpired);
+    return () => window.removeEventListener("app:session-expired", handleSessionExpired);
+  }, []);
 
   return null;
 }
@@ -88,6 +101,7 @@ const App = () => (
           <Route path="/outsourcing-requests" element={<ProtectedRoute><AppLayout><OutsourcingRequests /></AppLayout></ProtectedRoute>} />
           <Route path="/purchase-orders" element={<ProtectedRoute><AppLayout><PurchaseOrders /></AppLayout></ProtectedRoute>} />
           <Route path="/gate-pass" element={<ProtectedRoute><AppLayout><GatePass /></AppLayout></ProtectedRoute>} />
+          <Route path="/return-schedule" element={<ProtectedRoute><AppLayout><CreateReturnSchedule /></AppLayout></ProtectedRoute>} />
           <Route path="/vehicle-request" element={<ProtectedRoute><AppLayout><VehicleRequest /></AppLayout></ProtectedRoute>} />
           <Route path="/bom-action" element={<ProtectedRoute><AppLayout><BOMAction /></AppLayout></ProtectedRoute>} />
           <Route path="/reports" element={<ProtectedRoute><AppLayout><Reports /></AppLayout></ProtectedRoute>} />

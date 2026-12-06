@@ -3,6 +3,8 @@ import { useAuth } from "@/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -12,13 +14,15 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useForm } from "react-hook-form";
 import { yupResolver } from "@hookform/resolvers/yup";
-import { Plus, Search, Trash2, ChevronLeft, ChevronRight, ArrowUpDown, Check, ChevronsUpDown, Edit, Hammer } from "lucide-react";
+import { Plus, Search, Trash2, ChevronLeft, ChevronRight, ArrowUpDown, Check, ChevronsUpDown, Edit, Hammer, X } from "lucide-react";
 import { toast } from "sonner";
 import * as yup from "yup";
 import { serviceListService } from "@/services/serviceListService";
 import { workOrderService } from "@/services/workOrderService";
 import { workOrderGenerationService } from "@/services/workOrderGenerationService";
 import { projectService } from "@/services/projectService";
+import { vendorService, type Vendor } from "@/services/vendorService";
+import { storeService } from "@/services/storeService";
 import { formatDateTime } from "@/lib/utils";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 
@@ -29,6 +33,12 @@ interface WorkOrderRequestItem {
   category?: string;
   uom?: string;
   qty: number;
+}
+
+interface WorkOrderStoreOption {
+  id: number;
+  name: string;
+  address: string;
 }
 
 interface WorkOrderRequest {
@@ -59,8 +69,12 @@ interface WorkOrderGenerationLine {
   itemName: string;
   category?: string;
   uom?: string;
+  referencePrice?: number;
   requestedQty: number;
+  pendingQty: number;
   allottedQty: number;
+  unitPrice: string;
+  discountPercent: string;
 }
 
 const workOrderRequestSchema = yup.object({
@@ -100,6 +114,18 @@ export default function WorkOrderRequests() {
   const [generationLoading, setGenerationLoading] = useState(false);
   const [generationSaving, setGenerationSaving] = useState(false);
   const [generationError, setGenerationError] = useState(false);
+  const [vendors, setVendors] = useState<Vendor[]>([]);
+  const [vendorsLoading, setVendorsLoading] = useState(true);
+  const [stores, setStores] = useState<WorkOrderStoreOption[]>([]);
+  const [storesLoading, setStoresLoading] = useState(true);
+  const [generationVendorId, setGenerationVendorId] = useState("");
+  const [generationDeliveryLocationType, setGenerationDeliveryLocationType] = useState<"Project" | "Store">("Project");
+  const [generationProjectAddress, setGenerationProjectAddress] = useState("");
+  const [generationStoreId, setGenerationStoreId] = useState("");
+  const [generationFulfilmentDate, setGenerationFulfilmentDate] = useState("");
+  const [generationGstRate, setGenerationGstRate] = useState("0");
+  const [generationAdvancePaid, setGenerationAdvancePaid] = useState("0");
+  const [generationPaymentTerms, setGenerationPaymentTerms] = useState("");
 
   const form = useForm({
     resolver: yupResolver(workOrderRequestSchema),
@@ -145,6 +171,38 @@ export default function WorkOrderRequests() {
         setServicesOptions(services || []);
       } catch (err) {
         console.error('Failed to fetch services', err);
+      }
+      try {
+        const availableVendors = await vendorService.getAll();
+        setVendors(availableVendors.filter(vendor => vendor.status.toLowerCase() === "active"));
+      } catch (err) {
+        console.error("Failed to fetch vendors for work order generation", err);
+        toast.error("Failed to load vendors");
+      } finally {
+        setVendorsLoading(false);
+      }
+      try {
+        const response: any = await storeService.getAllStores();
+        const rows = Array.isArray(response)
+          ? response
+          : response?.data ?? response?.items ?? [];
+        setStores(rows.flatMap((store: any) => {
+          const id = Number(store.id ?? store.Id ?? store.storeId ?? store.StoreId);
+          if (!Number.isSafeInteger(id) || id <= 0) return [];
+          const name = store.storeName ?? store.StoreName ?? store.name ?? store.Name ?? `Store ${id}`;
+          const address = [
+            store.storeAddress ?? store.StoreAddress,
+            store.storeCity ?? store.StoreCity,
+            store.storeState ?? store.StoreState,
+            store.pincode ?? store.Pincode,
+          ].filter((part) => part != null && String(part).trim()).map(String).join(", ");
+          return [{ id, name: String(name), address }];
+        }));
+      } catch (err) {
+        console.error("Failed to fetch stores for work order delivery", err);
+        toast.error("Failed to load stores");
+      } finally {
+        setStoresLoading(false);
       }
 
       await fetchWorkOrderRequests();
@@ -319,16 +377,42 @@ export default function WorkOrderRequests() {
   const handleGenerateWorkOrder = async (request: WorkOrderRequest) => {
     setGenerationRequest(request);
     setGenerationOpen(true);
+    setGenerationVendorId("");
+    setGenerationFulfilmentDate("");
+    setGenerationGstRate("0");
+    setGenerationAdvancePaid("0");
+    setGenerationPaymentTerms("");
     setGenerationLoading(true);
     setGenerationError(false);
     setGenerationLines([]);
+    setGenerationDeliveryLocationType("Project");
+    setGenerationProjectAddress("");
+    setGenerationStoreId("");
     try {
       const details: any = await workOrderService.getById(request.id);
+      const projectId = Number(details?.projectId ?? details?.ProjectId);
+      if (Number.isSafeInteger(projectId) && projectId > 0) {
+        try {
+          const projectResponse: any = await projectService.getProjectById(projectId);
+          const project = projectResponse?.data ?? projectResponse?.project ?? projectResponse?.Project ?? projectResponse;
+          setGenerationProjectAddress([
+            project?.address ?? project?.Address,
+            project?.state ?? project?.State,
+            project?.pincode ?? project?.Pincode,
+          ].filter((part: unknown) => part != null && String(part).trim()).map(String).join(", "));
+        } catch (error) {
+          console.error("Failed to load work order project delivery address", error);
+          toast.error("Could not load the project delivery address");
+        }
+      } else {
+        throw new Error("Work request is missing a valid project ID.");
+      }
       const rawItems = Array.isArray(details?.items) ? details.items : [];
       const lines = rawItems.map((item: any, index: number) => {
         const workOrderItemId = Number(item.id ?? item.Id);
         const itemId = Number(item.itemId ?? item.ItemId);
         const requestedQty = Number(item.qty ?? item.Qty);
+        const pendingQty = Number(item.pendingQty ?? item.PendingQty ?? requestedQty);
         const service = servicesOptions.find(
           (option) => String(option.id) === String(itemId)
         );
@@ -339,8 +423,12 @@ export default function WorkOrderRequests() {
           itemName: item.itemName ?? item.ItemName ?? service?.name ?? `Item ${itemId}`,
           category: item.category ?? item.Category ?? service?.category ?? "",
           uom: item.uom ?? item.Uom ?? item.UOM ?? service?.uom ?? "",
+          referencePrice: Number(item.price ?? item.Price ?? item.itemPrice ?? item.ItemPrice) || undefined,
           requestedQty,
-          allottedQty: requestedQty,
+          pendingQty,
+          allottedQty: pendingQty,
+          unitPrice: "",
+          discountPercent: "0",
         };
       });
       if (
@@ -351,12 +439,15 @@ export default function WorkOrderRequests() {
             !Number.isSafeInteger(line.itemId) ||
             line.itemId <= 0 ||
             !Number.isSafeInteger(line.requestedQty) ||
-            line.requestedQty < 0
+            line.requestedQty < 0 ||
+            !Number.isSafeInteger(line.pendingQty) ||
+            line.pendingQty < 0 ||
+            line.pendingQty > line.requestedQty
         )
       ) {
         throw new Error("Work request items are missing valid row IDs or requested quantities.");
       }
-      setGenerationLines(lines);
+      setGenerationLines(lines.filter((line) => line.pendingQty > 0));
     } catch (error: any) {
       setGenerationError(true);
       toast.error(
@@ -377,7 +468,7 @@ export default function WorkOrderRequests() {
         return {
           ...line,
           allottedQty: Math.min(
-            line.requestedQty,
+            line.pendingQty,
             Math.max(0, Number.isFinite(qty) ? qty : 0)
           ),
         };
@@ -385,14 +476,71 @@ export default function WorkOrderRequests() {
     );
   };
 
+  const updateGenerationPrice = (key: string, value: string) => {
+    setGenerationLines((lines) =>
+      lines.map((line) => line.key === key ? { ...line, unitPrice: value } : line)
+    );
+  };
+
+  const updateGenerationDiscount = (key: string, value: string) => {
+    setGenerationLines((lines) =>
+      lines.map((line) => line.key === key ? { ...line, discountPercent: value } : line)
+    );
+  };
+
+  const getGenerationAmount = (value: string) => {
+    const amount = value.trim() === "" ? 0 : Number(value);
+    return Number.isFinite(amount)
+      ? Math.round((amount + Number.EPSILON) * 100) / 100
+      : 0;
+  };
+
+  const getGenerationDiscount = (line: WorkOrderGenerationLine) => {
+    const discount = Number(line.discountPercent);
+    return Number.isFinite(discount) ? discount : 0;
+  };
+
+  const calculateGenerationLineTotal = (line: WorkOrderGenerationLine) =>
+    Math.round((
+      getGenerationAmount(line.unitPrice) *
+      line.allottedQty *
+      (1 - getGenerationDiscount(line) / 100) +
+      Number.EPSILON
+    ) * 100) / 100;
+
+  const generationSubtotal = generationLines.reduce(
+    (total, line) => total + calculateGenerationLineTotal(line),
+    0
+  );
+  const generationComponentRate = Math.round(
+    ((Number(generationGstRate) || 0) / 2 + Number.EPSILON) * 100
+  ) / 100;
+  const generationCgst = Math.round(
+    (generationSubtotal * generationComponentRate / 100 + Number.EPSILON) * 100
+  ) / 100;
+  const generationSgst = generationCgst;
+  const generationGst = generationCgst + generationSgst;
+  const generationTotal = Math.round((generationSubtotal + generationGst + Number.EPSILON) * 100) / 100;
+
   const submitGeneration = async () => {
     if (!generationRequest || generationLoading || generationError) return;
+    if (!generationVendorId || !generationFulfilmentDate) {
+      toast.error("Select a vendor and fulfilment date.");
+      return;
+    }
+    if (generationDeliveryLocationType === "Store" && !generationStoreId) {
+      toast.error("Select a store for delivery.");
+      return;
+    }
+
     const items = generationLines
       .filter((line) => line.allottedQty >= 1)
       .map((line) => ({
         workOrderItemId: line.workOrderItemId,
         itemId: line.itemId,
         allottedQty: line.allottedQty,
+        unitPrice: getGenerationAmount(line.unitPrice),
+        discountPercent: getGenerationDiscount(line),
       }));
 
     if (items.length === 0) {
@@ -400,16 +548,48 @@ export default function WorkOrderRequests() {
       return;
     }
 
+    if (items.some((item) => item.unitPrice <= 0)) {
+      toast.error("Enter a unit price greater than zero for each allocated item.");
+      return;
+    }
+
+    if (generationLines.some((line) => {
+      const discount = Number(line.discountPercent);
+      return !Number.isFinite(discount) || discount < 0 || discount > 100;
+    })) {
+      toast.error("Discount percentages must be between 0 and 100.");
+      return;
+    }
+
+    const gstRate = Number(generationGstRate);
+    if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 100) {
+      toast.error("GST rate must be between 0 and 100.");
+      return;
+    }
+
+    const advancePaidAmount = getGenerationAmount(generationAdvancePaid);
+    if (advancePaidAmount < 0 || advancePaidAmount > generationTotal) {
+      toast.error("Advance paid amount must be between zero and the total amount including GST.");
+      return;
+    }
+
     setGenerationSaving(true);
     try {
       await workOrderGenerationService.create({
         workOrderId: Number(generationRequest.id),
+        vendorId: Number(generationVendorId),
+        deliveryLocationType: generationDeliveryLocationType,
+        storeId: generationDeliveryLocationType === "Store" ? Number(generationStoreId) : undefined,
+        fulfilmentDate: generationFulfilmentDate,
+        gstRate,
+        cgstRate: generationComponentRate,
+        sgstRate: generationComponentRate,
+        advancePaidAmount,
+        paymentTerms: generationPaymentTerms.trim() || undefined,
         items,
       });
       toast.success("Work order generated successfully.");
-      setGenerationOpen(false);
-      setGenerationRequest(null);
-      setGenerationLines([]);
+      closeGenerationForm();
     } catch (error: any) {
       toast.error(
         error?.response?.data?.message ||
@@ -419,6 +599,21 @@ export default function WorkOrderRequests() {
     } finally {
       setGenerationSaving(false);
     }
+  };
+
+  const closeGenerationForm = () => {
+    setGenerationOpen(false);
+    setGenerationRequest(null);
+    setGenerationLines([]);
+    setGenerationError(false);
+    setGenerationDeliveryLocationType("Project");
+    setGenerationProjectAddress("");
+    setGenerationStoreId("");
+    setGenerationVendorId("");
+    setGenerationFulfilmentDate("");
+    setGenerationGstRate("0");
+    setGenerationAdvancePaid("0");
+    setGenerationPaymentTerms("");
   };
 
   const confirmDelete = async () => {
@@ -732,100 +927,6 @@ export default function WorkOrderRequests() {
           </DialogContent>
         </Dialog>
 
-        <Dialog
-          open={generationOpen}
-          onOpenChange={(nextOpen) => {
-            if (generationSaving) return;
-            setGenerationOpen(nextOpen);
-            if (!nextOpen) {
-              setGenerationRequest(null);
-              setGenerationLines([]);
-              setGenerationError(false);
-            }
-          }}
-        >
-          <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>Generate Work Order</DialogTitle>
-            </DialogHeader>
-            {generationRequest && (
-              <div className="space-y-4">
-                <div className="rounded-lg border bg-muted/30 p-3 text-sm">
-                  <p><span className="text-muted-foreground">Work Request:</span> {generationRequest.requestNumber || generationRequest.id}</p>
-                  <p><span className="text-muted-foreground">Project:</span> {generationRequest.projectName || "—"}</p>
-                </div>
-                {generationLoading ? (
-                  <div className="flex items-center justify-center py-10 text-sm text-muted-foreground">
-                    <span className="animate-spin border-2 border-primary border-t-transparent rounded-full h-6 w-6" />
-                    <span className="ml-3">Loading requested items…</span>
-                  </div>
-                ) : generationError ? (
-                  <p className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                    Work request items could not be loaded. Close this dialog and try again.
-                  </p>
-                ) : generationLines.length === 0 ? (
-                  <p className="py-6 text-center text-sm text-muted-foreground">
-                    No items are available for this work request.
-                  </p>
-                ) : (
-                  <div className="overflow-x-auto rounded-md border">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Item</TableHead>
-                          <TableHead className="hidden md:table-cell">Category</TableHead>
-                          <TableHead>UOM</TableHead>
-                          <TableHead className="text-right">Requested Qty</TableHead>
-                          <TableHead className="w-40 text-right">Allocate Qty</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {generationLines.map((line) => (
-                          <TableRow key={line.key}>
-                            <TableCell className="font-medium">{line.itemName}</TableCell>
-                            <TableCell>{line.category ?? "—"}</TableCell>
-                            <TableCell>{line.uom ?? "—"}</TableCell>
-                            <TableCell className="text-right tabular-nums">{line.requestedQty}</TableCell>
-                            <TableCell className="text-right">
-                              <Input
-                                type="number"
-                                min={0}
-                                max={line.requestedQty}
-                                step={1}
-                                className="ml-auto w-28 text-right"
-                                value={line.allottedQty}
-                                disabled={generationSaving}
-                                onChange={(event) => updateGenerationQty(line.key, event.target.value)}
-                              />
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                )}
-                <div className="flex justify-end gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setGenerationOpen(false)}
-                    disabled={generationSaving}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    type="button"
-                    onClick={submitGeneration}
-                    disabled={generationSaving || generationLoading || generationError}
-                  >
-                    {generationSaving ? "Generating..." : "Generate Work Order"}
-                  </Button>
-                </div>
-              </div>
-            )}
-          </DialogContent>
-        </Dialog>
-
         <Dialog open={isDeleteOpen} onOpenChange={(open) => { setIsDeleteOpen(open); if (open) setDeletePopupMessage({ type: null, text: '' }); if (!open) setDeletingRequest(null); }}>
           <DialogContent className="max-w-md">
             <DialogHeader>
@@ -852,13 +953,291 @@ export default function WorkOrderRequests() {
         </Dialog>
       </div>
 
+      {generationOpen && generationRequest && (
+        <Card className="glass-card border-primary/20">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-3">
+              <CardTitle className="text-lg">Generate Work Order</CardTitle>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Close work order form"
+                disabled={generationSaving}
+                onClick={closeGenerationForm}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="rounded-lg border bg-muted/30 p-3 text-sm">
+              <p><span className="text-muted-foreground">Work Request:</span> {generationRequest.requestNumber || generationRequest.id}</p>
+              <p><span className="text-muted-foreground">Project:</span> {generationRequest.projectName || "—"}</p>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label>Vendor *</Label>
+                <Select
+                  value={generationVendorId}
+                  onValueChange={setGenerationVendorId}
+                  disabled={generationSaving || vendorsLoading}
+                >
+                  <SelectTrigger><SelectValue placeholder={vendorsLoading ? "Loading vendors..." : "Select vendor"} /></SelectTrigger>
+                  <SelectContent>
+                    {vendors.map((vendor) => (
+                      <SelectItem key={vendor.id} value={String(vendor.id)}>{vendor.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {!vendorsLoading && vendors.length === 0 && (
+                  <p className="text-sm text-destructive">No active vendors are available.</p>
+                )}
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="work-order-fulfilment-date">Fulfilment Date *</Label>
+                <Input
+                  id="work-order-fulfilment-date"
+                  type="date"
+                  value={generationFulfilmentDate}
+                  disabled={generationSaving}
+                  onChange={(event) => setGenerationFulfilmentDate(event.target.value)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label>Delivery Location *</Label>
+                <Select
+                  value={generationDeliveryLocationType}
+                  onValueChange={(value: "Project" | "Store") => {
+                    setGenerationDeliveryLocationType(value);
+                    setGenerationStoreId("");
+                  }}
+                  disabled={generationSaving}
+                >
+                  <SelectTrigger><SelectValue placeholder="Choose delivery location" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Project">Selected project address</SelectItem>
+                    <SelectItem value="Store">Store</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {generationDeliveryLocationType === "Store" ? (
+                <div className="space-y-2">
+                  <Label>Store *</Label>
+                  <Select
+                    value={generationStoreId}
+                    onValueChange={setGenerationStoreId}
+                    disabled={generationSaving || storesLoading}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder={storesLoading ? "Loading stores..." : "Select store"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {stores.map((store) => (
+                        <SelectItem key={store.id} value={String(store.id)}>{store.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {!storesLoading && stores.length === 0 && (
+                    <p className="text-sm text-destructive">No stores are available.</p>
+                  )}
+                  {generationStoreId && (
+                    <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+                      {stores.find((store) => String(store.id) === generationStoreId)?.address || "Store address unavailable"}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <Label>Delivery Address</Label>
+                  <div className="flex min-h-10 items-center rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+                    {generationProjectAddress || "Project address unavailable"}
+                  </div>
+                </div>
+              )}
+              <div className="space-y-2 sm:col-span-2">
+                <Label htmlFor="work-order-payment-terms">Payment Terms</Label>
+                <Textarea
+                  id="work-order-payment-terms"
+                  rows={2}
+                  value={generationPaymentTerms}
+                  disabled={generationSaving}
+                  onChange={(event) => setGenerationPaymentTerms(event.target.value)}
+                  placeholder="Enter payment terms"
+                />
+              </div>
+            </div>
+
+            {generationLoading ? (
+              <div className="flex items-center justify-center py-10 text-sm text-muted-foreground">
+                <span className="animate-spin border-2 border-primary border-t-transparent rounded-full h-6 w-6" />
+                <span className="ml-3">Loading requested items…</span>
+              </div>
+            ) : generationError ? (
+              <p className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
+                Work request items could not be loaded. Close this form and try again.
+              </p>
+            ) : generationLines.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                No items are available for this work request.
+              </p>
+            ) : (
+              <div className="overflow-x-auto rounded-md border">
+                <Table className="min-w-[1100px]">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Item</TableHead>
+                      <TableHead>UOM</TableHead>
+                      <TableHead className="text-right">Item Price</TableHead>
+                      <TableHead className="text-right">Requested Qty</TableHead>
+                      <TableHead className="text-right">Pending Qty</TableHead>
+                      <TableHead className="w-32 text-right">Allocate Qty</TableHead>
+                      <TableHead className="w-36 text-right">Vendor Price</TableHead>
+                      <TableHead className="w-32 text-right">Discount %</TableHead>
+                      <TableHead className="text-right">Row Total</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {generationLines.map((line) => (
+                      <TableRow key={line.key}>
+                        <TableCell className="font-medium">{line.itemName}</TableCell>
+                        <TableCell>{line.uom ?? "—"}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {line.referencePrice == null ? "—" : line.referencePrice.toFixed(2)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">{line.requestedQty}</TableCell>
+                        <TableCell className="text-right tabular-nums">{line.pendingQty}</TableCell>
+                        <TableCell className="text-right">
+                          <Input
+                            type="number"
+                            min={0}
+                            max={line.pendingQty}
+                            step={1}
+                            className="ml-auto w-24 text-right"
+                            value={line.allottedQty}
+                            disabled={generationSaving}
+                            onChange={(event) => updateGenerationQty(line.key, event.target.value)}
+                          />
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            className="ml-auto w-28 text-right"
+                            value={line.unitPrice}
+                            placeholder="0.00"
+                            disabled={generationSaving}
+                            onChange={(event) => updateGenerationPrice(line.key, event.target.value)}
+                            aria-label={`Vendor price for ${line.itemName}`}
+                          />
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step="0.01"
+                            className="ml-auto w-24 text-right"
+                            value={line.discountPercent}
+                            disabled={generationSaving}
+                            onChange={(event) => updateGenerationDiscount(line.key, event.target.value)}
+                            aria-label={`Discount percentage for ${line.itemName}`}
+                          />
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {calculateGenerationLineTotal(line).toFixed(2)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+                <div className="space-y-3 border-t bg-muted/30 px-4 py-4">
+                  <div className="ml-auto w-full max-w-sm space-y-3">
+                    <div className="flex items-center justify-between gap-4 text-sm">
+                      <span>Total Amount</span>
+                      <span className="min-w-28 text-right tabular-nums">{generationSubtotal.toFixed(2)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4">
+                      <Label htmlFor="work-order-gst-rate">GST Rate (%)</Label>
+                      <Input
+                        id="work-order-gst-rate"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.01"
+                        value={generationGstRate}
+                        disabled={generationSaving}
+                        onChange={(event) => setGenerationGstRate(event.target.value)}
+                        className="w-36 text-right tabular-nums"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-4 text-sm">
+                      <span>CGST ({generationComponentRate.toFixed(2)}%)</span>
+                      <span className="min-w-28 text-right tabular-nums">{generationCgst.toFixed(2)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4 text-sm">
+                      <span>SGST ({generationComponentRate.toFixed(2)}%)</span>
+                      <span className="min-w-28 text-right tabular-nums">{generationSgst.toFixed(2)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4 border-t pt-3 font-bold">
+                      <span>Total Including GST</span>
+                      <span className="min-w-28 text-right tabular-nums">{generationTotal.toFixed(2)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4">
+                      <Label htmlFor="work-order-advance-paid">Advance Paid</Label>
+                      <Input
+                        id="work-order-advance-paid"
+                        type="number"
+                        min={0}
+                        max={generationTotal}
+                        step="0.01"
+                        value={generationAdvancePaid}
+                        disabled={generationSaving}
+                        onChange={(event) => setGenerationAdvancePaid(event.target.value)}
+                        className="w-36 text-right tabular-nums"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-4 text-sm">
+                      <span>Balance Due</span>
+                      <span className="min-w-28 text-right tabular-nums">
+                        {Math.max(0, generationTotal - getGenerationAmount(generationAdvancePaid)).toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={closeGenerationForm}
+                disabled={generationSaving}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={submitGeneration}
+                disabled={generationSaving || generationLoading || generationError || vendorsLoading || vendors.length === 0}
+              >
+                {generationSaving ? "Generating..." : "Generate Work Order"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-4 border-b border-border bg-muted/40 px-5 py-4">
-          <CardTitle>Work Requests</CardTitle>
-          <div className="grid w-full gap-2 sm:w-auto sm:grid-cols-3">
-            <div className="relative sm:w-56">
+        <CardHeader className="flex flex-col items-stretch gap-4 border-b border-border bg-muted/40 px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
+          <CardTitle className="shrink-0">Work Requests</CardTitle>
+          <div className="grid w-full min-w-0 gap-2 sm:grid-cols-2 lg:w-auto lg:grid-cols-3">
+            <div className="relative min-w-0 lg:w-56">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input placeholder="Search requests..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="h-9 pl-9" />
+              <Input placeholder="Search requests..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="h-9 w-full pl-9" />
             </div>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
               <SelectTrigger><SelectValue placeholder="Filter by status" /></SelectTrigger>
