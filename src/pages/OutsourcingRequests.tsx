@@ -1614,29 +1614,6 @@ export default function OutsourcingRequests() {
                         )}
                       </div>
                     )}
-                    <div className="space-y-2">
-                      <Label>GST Rate (%)</Label>
-                      <Input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step="0.01"
-                        value={workOrderGstRate}
-                        onChange={(event) => setWorkOrderGstRate(event.target.value)}
-                        disabled={workOrderSaving}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>Advance Paid</Label>
-                      <Input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={workOrderAdvancePaid}
-                        onChange={(event) => setWorkOrderAdvancePaid(event.target.value)}
-                        disabled={workOrderSaving}
-                      />
-                    </div>
                     <div className="space-y-2 sm:col-span-2 lg:col-span-3">
                       <Label>Payment Terms</Label>
                       <Textarea
@@ -1744,6 +1721,33 @@ export default function OutsourcingRequests() {
                           <span>Total Amount</span>
                           <span className="tabular-nums">{workOrderSubtotal.toFixed(2)}</span>
                         </div>
+                        <div className="flex items-center justify-between gap-4">
+                          <Label htmlFor="work-order-advance-paid">Advance Paid</Label>
+                          <Input
+                            id="work-order-advance-paid"
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            className="w-28 text-right"
+                            value={workOrderAdvancePaid}
+                            onChange={(event) => setWorkOrderAdvancePaid(event.target.value)}
+                            disabled={workOrderSaving}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-4">
+                          <Label htmlFor="work-order-gst-rate">GST Rate (%)</Label>
+                          <Input
+                            id="work-order-gst-rate"
+                            type="number"
+                            min={0}
+                            max={100}
+                            step="0.01"
+                            className="w-28 text-right"
+                            value={workOrderGstRate}
+                            onChange={(event) => setWorkOrderGstRate(event.target.value)}
+                            disabled={workOrderSaving}
+                          />
+                        </div>
                         <div className="flex justify-between gap-4">
                           <span>CGST ({workOrderComponentRate}%)</span>
                           <span className="tabular-nums">{workOrderCgst.toFixed(2)}</span>
@@ -1759,12 +1763,6 @@ export default function OutsourcingRequests() {
                         <p className="text-right text-xs text-muted-foreground">
                           {amountInWords(workOrderTotal)}
                         </p>
-                        <div className="flex justify-between gap-4">
-                          <span>Advance Paid</span>
-                          <span className="tabular-nums">
-                            {(Number(workOrderAdvancePaid) || 0).toFixed(2)}
-                          </span>
-                        </div>
                         <div className="flex justify-between gap-4 font-medium">
                           <span>Balance Due</span>
                           <span className="tabular-nums">

@@ -9,12 +9,12 @@ import {
   Clock,
   ShoppingCart,
   Factory,
+  Loader2,
   CheckCircle2,
   AlertCircle,
   SkipForward,
   ChevronDown,
   ChevronUp,
-  Package,
   Eye,
   ArrowDownToLine,
   ListFilter,
@@ -24,7 +24,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
 import {
   Table,
   TableBody,
@@ -60,7 +59,6 @@ import { toast } from "sonner";
 import { bomService } from "@/services/bomService";
 import { bomAllocationService, type BomAllocationItem } from "@/services/bomAllocationService";
 import { storeService } from "@/services/storeService";
-import { projectService } from "@/services/projectService";
 import { itemStoreService } from "@/services/itemStoreService";
 import { itemService } from "@/services/itemService";
 import { formatDateTime } from "@/lib/utils";
@@ -190,6 +188,14 @@ interface BOM {
   items: BOMItem[];
 }
 
+interface Project {
+  id: string | number;
+  name: string;
+  endDate?: string;
+  status?: string;
+  [key: string]: any;
+}
+
 interface Store {
   id: string | number;
   storeName: string;
@@ -220,22 +226,13 @@ interface StoreItem {
   [key: string]: any;
 }
 
-interface Project {
-  id: string | number;
-  name: string;
-  endDate?: string;
-  status?: string;
-  [key: string]: any;
-}
-
 // Step allocation maps: itemId -> qty
 type AllocationMap = Record<string, number>;
 
 const WORKFLOW_STEPS = [
   { id: 1, label: "Store Allocation", icon: Warehouse },
-  { id: 2, label: "Expiring Projects", icon: Clock },
-  { id: 3, label: "Purchase Order", icon: ShoppingCart },
-  { id: 4, label: "Outsourcing", icon: Factory },
+  { id: 2, label: "Purchase Request", icon: ShoppingCart },
+  { id: 3, label: "Outsourcing", icon: Factory },
 ];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -270,9 +267,11 @@ function getStatusBadge(status: string) {
 function StepIndicator({
   currentStep,
   onStepClick,
+  disabled,
 }: {
   currentStep: number;
   onStepClick: (step: number) => void;
+  disabled: boolean;
 }) {
   return (
     <div className="flex items-center w-full mb-8">
@@ -285,6 +284,7 @@ function StepIndicator({
           <div key={step.id} className="flex items-center flex-1 last:flex-none">
             <button
               onClick={() => onStepClick(step.id)}
+              disabled={disabled}
               className="flex flex-col items-center gap-1 group cursor-pointer"
             >
               <div
@@ -320,105 +320,6 @@ function StepIndicator({
   );
 }
 
-// ─── Summary Panel ────────────────────────────────────────────────────────────
-
-function SummaryPanel({
-  bom,
-  step1Alloc,
-  step2Alloc,
-  step3Alloc,
-  step4Alloc,
-}: {
-  bom: BOM;
-  step1Alloc: AllocationMap;
-  step2Alloc: AllocationMap;
-  step3Alloc: AllocationMap;
-  step4Alloc: AllocationMap;
-}) {
-  const [showFullyAllocated, setShowFullyAllocated] = useState(false);
-
-  const totals = bom.items.map((item) => {
-    const s1 = step1Alloc[item.id] ?? 0;
-    const s2 = step2Alloc[item.id] ?? 0;
-    const s3 = step3Alloc[item.id] ?? 0;
-    const s4 = step4Alloc[item.id] ?? 0;
-    const totalAllocated = item.allottedQty + s1 + s2;
-    const pending = Math.max(0, item.qty - totalAllocated);
-    return { item, s1, s2, s3, s4, totalAllocated, pending };
-  });
-
-  const pendingRows = totals.filter((t) => t.pending > 0);
-  const doneRows = totals.filter((t) => t.pending === 0);
-  const orderedTotals = [...pendingRows, ...doneRows];
-  const displayTotals = showFullyAllocated ? orderedTotals : pendingRows;
-
-  const fullyAllocated = doneRows.length;
-  const progressPct = Math.round((fullyAllocated / bom.items.length) * 100);
-
-  return (
-    <Card className="h-fit sticky top-4">
-      <CardHeader className="pb-3">
-        <CardTitle className="text-base flex items-center gap-2">
-          <Package className="h-4 w-4" />
-          Allocation Summary
-        </CardTitle>
-        <p className="text-xs text-muted-foreground">{bom.bomNumber}</p>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {/* Progress bar */}
-        <div>
-          <div className="flex justify-between text-xs mb-1">
-            <span className="text-muted-foreground">Items allocated</span>
-            <span className="font-semibold">
-              {fullyAllocated}/{bom.items.length}
-            </span>
-          </div>
-          <Progress value={progressPct} className="h-2" />
-          <p className="text-xs text-muted-foreground mt-1">{progressPct}% complete</p>
-        </div>
-
-        <div className="border-t pt-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground">
-              {pendingRows.length > 0
-                ? `${pendingRows.length} with pending qty`
-                : "No pending qty"}
-            </p>
-            {doneRows.length > 0 && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setShowFullyAllocated((v) => !v)}
-                className="text-xs h-7 px-2 shrink-0"
-              >
-                {showFullyAllocated ? "Hide" : "Show"} allocated
-              </Button>
-            )}
-          </div>
-          {displayTotals.length === 0 && doneRows.length > 0 && (
-            <p className="text-xs text-muted-foreground italic">
-              All lines are fully allocated for store/project. Use &quot;Show allocated&quot; to list them.
-            </p>
-          )}
-          {displayTotals.map(({ item, s1, s2, s3, s4, pending }) => (
-            <div key={item.id} className="text-xs">
-              <p className="font-medium truncate">{item.itemName}</p>
-              <div className="grid grid-cols-2 gap-x-2 text-muted-foreground mt-0.5">
-                <span>Required: {item.qty}</span>
-                <span>Pending: <span className={pending > 0 ? "text-orange-600 font-medium" : "text-green-600 font-medium"}>{pending}</span></span>
-                {s1 > 0 && <span className="text-blue-600">Store: +{s1}</span>}
-                {s2 > 0 && <span className="text-purple-600">Project: +{s2}</span>}
-                {s3 > 0 && <span className="text-green-700">PO: +{s3}</span>}
-                {s4 > 0 && <span className="text-slate-700">Outsource: +{s4}</span>}
-              </div>
-            </div>
-          ))}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
 // ─── Step 1: Store Allocation ─────────────────────────────────────────────────
 
 function Step1(props: {
@@ -431,6 +332,7 @@ function Step1(props: {
   onChange: (alloc: AllocationMap) => void;
   onApply: (storeId: string, changedItems: BomAllocationItem[]) => void | Promise<void>;
   onSkip: () => void;
+  isSubmitting: boolean;
 }) {
   const {
     bom,
@@ -442,6 +344,7 @@ function Step1(props: {
     onChange,
     onApply,
     onSkip,
+    isSubmitting,
   } = props;
 
   const [selectedStore, setSelectedStore] = useState<string>("");
@@ -822,11 +725,12 @@ function Step1(props: {
 
       {/* Actions */}
       <div className="flex items-center justify-between pt-2">
-        <Button variant="ghost" size="sm" onClick={onSkip} className="gap-1">
+        <Button variant="ghost" size="sm" onClick={onSkip} className="gap-1" disabled={isSubmitting}>
           <SkipForward className="h-4 w-4" />
           Skip this step
         </Button>
         <Button
+          disabled={isSubmitting}
           onClick={() => {
             if (!selectedStore) {
               toast.error("Please select a store first");
@@ -846,8 +750,17 @@ function Step1(props: {
           }}
           className="gap-2"
         >
-          Apply & Continue
-          <ChevronRight className="h-4 w-4" />
+          {isSubmitting ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Saving...
+            </>
+          ) : (
+            <>
+              Apply & Continue
+              <ChevronRight className="h-4 w-4" />
+            </>
+          )}
         </Button>
       </div>
     </div>
@@ -1072,6 +985,7 @@ function Step3(props: {
   onCreatePO: () => void;
   onContinue: () => void;
   onBack: () => void;
+  isSubmitting: boolean;
 }) {
   const {
     bom,
@@ -1087,6 +1001,7 @@ function Step3(props: {
     onCreatePO,
     onContinue,
     onBack,
+    isSubmitting,
   } = props;
 
   const [showFullyAllocated, setShowFullyAllocated] = useState(false);
@@ -1226,18 +1141,27 @@ function Step3(props: {
 
       {/* Actions */}
       <div className="flex items-center justify-between pt-2">
-        <Button variant="outline" size="sm" onClick={onBack} className="gap-1">
+        <Button variant="outline" size="sm" onClick={onBack} className="gap-1" disabled={isSubmitting}>
           <ChevronLeft className="h-4 w-4" />
           Back
         </Button>
         <div className="flex gap-2">
-          <Button variant="ghost" onClick={onContinue}>
+          <Button variant="ghost" onClick={onContinue} disabled={isSubmitting}>
             Skip Purchase Request
           </Button>
           {pendingRows.length > 0 && (
-            <Button onClick={onCreatePO} className="gap-2">
-              <ShoppingCart className="h-4 w-4" />
-              Create Purchase Request
+            <Button onClick={onCreatePO} className="gap-2" disabled={isSubmitting}>
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Creating...
+                </>
+              ) : (
+                <>
+                  <ShoppingCart className="h-4 w-4" />
+                  Create Purchase Request
+                </>
+              )}
             </Button>
           )}
         </div>
@@ -1263,6 +1187,7 @@ function Step4(props: {
   onCreateOutsource: () => void;
   onFinish: () => void;
   onBack: () => void;
+  isSubmitting: boolean;
 }) {
   const {
     bom,
@@ -1279,6 +1204,7 @@ function Step4(props: {
     onCreateOutsource,
     onFinish,
     onBack,
+    isSubmitting,
   } = props;
 
   const [showFullyAllocated, setShowFullyAllocated] = useState(false);
@@ -1415,18 +1341,27 @@ function Step4(props: {
       )}
 
       <div className="flex items-center justify-between pt-2">
-        <Button variant="outline" size="sm" onClick={onBack} className="gap-1">
+        <Button variant="outline" size="sm" onClick={onBack} className="gap-1" disabled={isSubmitting}>
           <ChevronLeft className="h-4 w-4" />
           Back
         </Button>
         <div className="flex gap-2">
-          <Button variant="ghost" onClick={onFinish}>
+          <Button variant="ghost" onClick={onFinish} disabled={isSubmitting}>
             Skip Outsource Request
           </Button>
           {pendingRows.length > 0 && (
-            <Button onClick={onCreateOutsource} className="gap-2">
-              <Factory className="h-4 w-4" />
-              Create Outsource Request
+            <Button onClick={onCreateOutsource} className="gap-2" disabled={isSubmitting}>
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Creating...
+                </>
+              ) : (
+                <>
+                  <Factory className="h-4 w-4" />
+                  Create Outsource Request
+                </>
+              )}
             </Button>
           )}
         </div>
@@ -1441,12 +1376,10 @@ export default function BOMAction() {
   // ── Data State ──
   const [boms, setBOMs] = useState<BOM[]>([]);
   const [stores, setStores] = useState<Store[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
   const [categories, setCategories] = useState<ItemCategory[]>([]);
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [loadingBOMs, setLoadingBOMs] = useState(true);
   const [loadingStores, setLoadingStores] = useState(true);
-  const [loadingProjects, setLoadingProjects] = useState(true);
 
   // ── Filter State ──
   const [searchTerm, setSearchTerm] = useState("");
@@ -1455,6 +1388,8 @@ export default function BOMAction() {
   // ── Workflow State ──
   const [selectedBOM, setSelectedBOM] = useState<BOM | null>(null);
   const [currentStep, setCurrentStep] = useState(1);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submissionInProgress = useRef(false);
   const [step1Alloc, setStep1Alloc] = useState<AllocationMap>({});
   const [step2Alloc, setStep2Alloc] = useState<AllocationMap>({});
   const [poQty, setPoQty] = useState<AllocationMap>({});
@@ -1463,6 +1398,18 @@ export default function BOMAction() {
   const [outsourceQty, setOutsourceQty] = useState<AllocationMap>({});
   const bomListRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+
+  const beginSubmission = () => {
+    if (submissionInProgress.current) return false;
+    submissionInProgress.current = true;
+    setIsSubmitting(true);
+    return true;
+  };
+
+  const endSubmission = () => {
+    submissionInProgress.current = false;
+    setIsSubmitting(false);
+  };
 
   // ── Load data ──
   useEffect(() => {
@@ -1477,12 +1424,6 @@ export default function BOMAction() {
       .then((data) => setStores(Array.isArray(data) ? data : data?.data ?? []))
       .catch(() => toast.error("Failed to load stores"))
       .finally(() => setLoadingStores(false));
-
-    projectService
-      .getAllProjects()
-      .then((data) => setProjects(Array.isArray(data) ? data : data?.data ?? []))
-      .catch(() => toast.error("Failed to load projects"))
-      .finally(() => setLoadingProjects(false));
 
     categoryService
       .getAllCategories()
@@ -1581,7 +1522,6 @@ export default function BOMAction() {
       setCurrentStep(2);
       return;
     }
-
     const currentUser: any = authService.getCurrentUser();
     const allottedByUserId =
       currentUser?.id ??
@@ -1589,6 +1529,7 @@ export default function BOMAction() {
       currentUser?.UserId ??
       currentUser?.email ??
       "unknown";
+    if (!beginSubmission()) return;
 
     try {
       await bomAllocationService.allocate({
@@ -1634,16 +1575,11 @@ export default function BOMAction() {
           "Failed to save store allocation"
         );
       }
+    } finally {
+      endSubmission();
     }
   };
   const skipStep1 = () => { setStep1Alloc({}); setCurrentStep(2); };
-
-  const applyStep2 = () => {
-    // Do not auto-assign PO quantities; user must enter explicit values.
-    setPoQty({});
-    setCurrentStep(3);
-  };
-  const skipStep2 = () => { setStep2Alloc({}); applyStep2(); };
 
   const handleCreatePO = async () => {
     if (!selectedBOM) return;
@@ -1677,7 +1613,6 @@ export default function BOMAction() {
       toast.error("Due date is required");
       return;
     }
-
     const currentUser: any = authService.getCurrentUser();
     const allottedByUserId =
       currentUser?.id ??
@@ -1685,6 +1620,7 @@ export default function BOMAction() {
       currentUser?.UserId ??
       currentUser?.email ??
       "unknown";
+    if (!beginSubmission()) return;
 
     try {
       await bomAllocationService.createPurchaseOrder({
@@ -1694,14 +1630,16 @@ export default function BOMAction() {
         dueDate: trimmedDue,
       });
       toast.success("Purchase Request created successfully!");
-      setCurrentStep(4);
+      setCurrentStep(3);
     } catch (e: any) {
       console.error("Create Purchase Request failed", e);
       toast.error(e?.message ?? "Failed to create purchase request");
+    } finally {
+      endSubmission();
     }
   };
 
-  const handleContinueFromPO = () => setCurrentStep(4);
+  const handleContinueFromPO = () => setCurrentStep(3);
 
   const handleCreateOutsource = async () => {
     if (!selectedBOM) return;
@@ -1736,7 +1674,6 @@ export default function BOMAction() {
       toast.error("Due date is required");
       return;
     }
-
     const currentUser: any = authService.getCurrentUser();
     const allottedByUserId =
       currentUser?.id ??
@@ -1744,6 +1681,7 @@ export default function BOMAction() {
       currentUser?.UserId ??
       currentUser?.email ??
       "unknown";
+    if (!beginSubmission()) return;
 
     try {
       await bomAllocationService.createOutsourceRequest({
@@ -1757,6 +1695,8 @@ export default function BOMAction() {
     } catch (e: any) {
       console.error("Create outsource request failed", e);
       toast.error(e?.message ?? "Failed to create outsource request");
+    } finally {
+      endSubmission();
     }
   };
 
@@ -1772,7 +1712,7 @@ export default function BOMAction() {
       <div>
         <h1 className="text-3xl font-bold tracking-tight">BOM Allocation</h1>
         <p className="text-muted-foreground mt-1">
-          Allocate materials to projects from stores, expiring projects, or procurement
+          Allocate materials to projects from stores or procurement
         </p>
       </div>
 
@@ -1863,9 +1803,9 @@ export default function BOMAction() {
 
         {/* ── Workflow ── */}
         {selectedBOM && (
-          <div className="order-first scroll-mt-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="order-first scroll-mt-6">
             {/* Main Workflow Panel */}
-            <Card className="lg:col-span-2">
+            <Card>
               <CardHeader className="flex flex-row items-start justify-between pb-4">
                 <div>
                   <CardTitle className="text-lg">
@@ -1880,6 +1820,7 @@ export default function BOMAction() {
                   variant="ghost"
                   className="h-8 w-8 p-0 shrink-0"
                   onClick={closeWorkflow}
+                  disabled={isSubmitting}
                 >
                   <X className="h-4 w-4" />
                 </Button>
@@ -1889,6 +1830,7 @@ export default function BOMAction() {
                 <StepIndicator
                   currentStep={currentStep}
                   onStepClick={setCurrentStep}
+                  disabled={isSubmitting}
                 />
 
                 {/* Step Content */}
@@ -1903,24 +1845,10 @@ export default function BOMAction() {
                     onChange={setStep1Alloc}
                     onApply={applyStep1}
                     onSkip={skipStep1}
+                    isSubmitting={isSubmitting}
                   />
                 )}
                 {currentStep === 2 && (
-                  <Step2
-                    bom={selectedBOM}
-                    projects={loadingProjects ? [] : projects}
-                    categories={categories}
-                    selectedCategories={selectedCategories}
-                    onSelectedCategoriesChange={setSelectedCategories}
-                    step1Alloc={step1Alloc}
-                    allocations={step2Alloc}
-                    onChange={setStep2Alloc}
-                    onApply={applyStep2}
-                    onBack={() => setCurrentStep(1)}
-                    onSkip={skipStep2}
-                  />
-                )}
-                {currentStep === 3 && (
                   <Step3
                     bom={selectedBOM}
                     categories={categories}
@@ -1934,10 +1862,11 @@ export default function BOMAction() {
                     onChangeQty={setPoQty}
                     onCreatePO={handleCreatePO}
                     onContinue={handleContinueFromPO}
-                    onBack={() => setCurrentStep(2)}
+                    onBack={() => setCurrentStep(1)}
+                    isSubmitting={isSubmitting}
                   />
                 )}
-                {currentStep === 4 && (
+                {currentStep === 3 && (
                   <Step4
                     bom={selectedBOM}
                     categories={categories}
@@ -1952,22 +1881,12 @@ export default function BOMAction() {
                     onChangeQty={setOutsourceQty}
                     onCreateOutsource={handleCreateOutsource}
                     onFinish={handleFinishWithoutOutsource}
-                    onBack={() => setCurrentStep(3)}
+                    onBack={() => setCurrentStep(2)}
+                    isSubmitting={isSubmitting}
                   />
                 )}
               </CardContent>
             </Card>
-
-            {/* Summary Sidebar */}
-            <div className="order-first lg:order-last">
-              <SummaryPanel
-                bom={selectedBOM}
-                step1Alloc={step1Alloc}
-                step2Alloc={step2Alloc}
-                step3Alloc={poQty}
-                step4Alloc={outsourceQty}
-              />
-            </div>
           </div>
         )}
       </div>

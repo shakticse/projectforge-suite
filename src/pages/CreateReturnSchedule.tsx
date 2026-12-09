@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import api from "@/lib/api";
 
@@ -140,6 +140,7 @@ export default function CreateReturnSchedule({
   const [loading, setLoading] = useState(true);
   const [itemsLoading, setItemsLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [footerBounds, setFooterBounds] = useState<{ left: number; width: number } | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
@@ -151,6 +152,32 @@ export default function CreateReturnSchedule({
   const [storeSearch, setStoreSearch] = useState("");
   const [storeCategory, setStoreCategory] = useState("");
   const [summarySelection, setSummarySelection] = useState("store");
+  const layoutRef = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const layout = layoutRef.current;
+    const panel = layout?.querySelector<HTMLElement>(".crs-panel");
+    if (!layout || !panel) return;
+
+    const updateFooterBounds = () => {
+      const { left, width } = panel.getBoundingClientRect();
+      setFooterBounds((current) =>
+        current && current.left === left && current.width === width ? current : { left, width },
+      );
+    };
+
+    updateFooterBounds();
+    const observer = new ResizeObserver(updateFooterBounds);
+    observer.observe(panel);
+    const content = layout.closest(".app-content");
+    if (content) observer.observe(content);
+    window.addEventListener("resize", updateFooterBounds);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", updateFooterBounds);
+    };
+  }, [loading]);
 
   useEffect(() => {
     let active = true;
@@ -533,7 +560,7 @@ export default function CreateReturnSchedule({
   const emptyDestinations = destinations.filter((destination) => destinationUnits(destination) === 0);
 
   return (
-    <main className="crs">
+    <main className="crs" ref={layoutRef}>
       <style>{`
         .crs{--bg:#f5f7fa;--surface:#fff;--surface2:#f8fafc;--text:#17212f;--muted:#667386;--line:#dce3eb;--accent:#2563a6;--accent-soft:#eaf3fb;--good:#16794b;--warn:#9b5b00;--bad:#b43b38;min-height:100vh;background:var(--bg);color:var(--text);font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;padding-bottom:100px}
         .crs *{box-sizing:border-box}.crs button,.crs input,.crs select{font:inherit;color:inherit}.crs button{cursor:pointer}.crs button:disabled{cursor:not-allowed;opacity:.5}.crs-header{max-width:1280px;margin:auto;padding:30px 28px 18px}.crs-eyebrow{font-size:11px;font-weight:700;letter-spacing:.11em;text-transform:uppercase;color:var(--accent)}.crs h1{font-size:27px;letter-spacing:-.03em;line-height:1.2;margin:5px 0 7px}.crs-header p{margin:0;color:var(--muted);max-width:740px}.crs-steps{max-width:1280px;margin:0 auto 18px;padding:0 28px;display:grid;grid-template-columns:repeat(4,1fr)}
@@ -542,6 +569,7 @@ export default function CreateReturnSchedule({
         @media(prefers-color-scheme:dark){.crs{--bg:#111820;--surface:#18222d;--surface2:#1d2935;--text:#e7edf4;--muted:#a3afbd;--line:#334150;--accent:#75b9f1;--accent-soft:#20374a;--good:#75d29e;--warn:#f0bb62;--bad:#ff8b82;box-shadow:none}.crs-warning{background:#332b1c;border-color:#66502b}.crs-error{background:#381f20;border-color:#713b3c}.crs-success{background:#1b3328;border-color:#315e46}.crs-footer{box-shadow:0 -4px 14px #0003}.crs-step-label{background:var(--bg)}}
         @media(max-width:850px){.crs-header{padding:22px 18px 15px}.crs-steps{padding:0 12px}.crs-step{padding:10px 5px;gap:6px}.crs-step-label{font-size:10px}.crs-panel{margin:0 12px;padding:18px 14px}.crs-destination-layout{grid-template-columns:1fr}.crs-destination-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}.crs-summary-layout{grid-template-columns:1fr}.crs-tiles{grid-template-columns:repeat(2,1fr)}}
         @media(max-width:560px){.crs-header{padding:20px 14px 12px}.crs h1{font-size:23px}.crs-steps{padding:0 5px}.crs-step{justify-content:center}.crs-step-label{display:none}.crs-step:not(:last-child):after{left:34px;right:-12px}.crs-panel{margin:0 8px;padding:16px 10px;min-height:0}.crs-info-grid{gap:14px;flex-wrap:wrap}.crs-table th,.crs-table td{padding:8px;font-size:11px}.crs-cell-control{width:80px!important}.crs-add-fields{grid-template-columns:1fr}.crs-footer-inner{padding:10px 12px}.crs-footer-note{display:none}.crs-footer-actions{width:100%;justify-content:flex-end}.crs-btn{padding:9px 10px}.crs-footer-actions .crs-btn:first-child{margin-right:auto}.crs-toolbar .crs-field{min-width:130px}}
+        .crs-footer{left:0;right:auto;width:100%;transform:none;border:1px solid var(--line);border-bottom:0;border-radius:12px 12px 0 0}
       `}</style>
 
       <header className="crs-header">
@@ -824,7 +852,10 @@ export default function CreateReturnSchedule({
         </section>
       )}
 
-      <footer className="crs-footer">
+      <footer
+        className="crs-footer"
+        style={footerBounds ? { left: footerBounds.left, width: footerBounds.width } : undefined}
+      >
         <div className="crs-footer-inner">
           {error && <div className="crs-footer-message" role="alert">{error}</div>}
           <div className="crs-footer-note">{step === 0 ? "Choose a source and record any damaged or lost quantities." : step === 1 ? `${remainingTotal.toLocaleString()} units will return to the supplying store.` : step === 2 ? `Returning to ${selectedSource?.storeName ?? "the supplying store"}.` : "Save as a draft or confirm this plan."}</div>

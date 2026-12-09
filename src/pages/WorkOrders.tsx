@@ -382,7 +382,6 @@ export default function WorkOrders() {
                     <TableHeader>
                       <TableRow>
                         <TableHead>Item</TableHead>
-                        <TableHead>Request Line</TableHead>
                         <TableHead className="text-right">Requested Qty</TableHead>
                         <TableHead className="text-right">Allocated Qty</TableHead>
                         <TableHead>Unit</TableHead>
@@ -395,7 +394,6 @@ export default function WorkOrders() {
                       {selectedWorkOrder.items.map((item) => (
                         <TableRow key={item.id}>
                           <TableCell>{item.itemName || `Item ${item.itemId}`}</TableCell>
-                          <TableCell>{item.workOrderItemId}</TableCell>
                           <TableCell className="text-right">{item.quantity}</TableCell>
                           <TableCell className="text-right">{item.allottedQty}</TableCell>
                           <TableCell>{item.unit || "-"}</TableCell>
@@ -406,7 +404,7 @@ export default function WorkOrders() {
                       ))}
                       {selectedWorkOrder.items.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={8} className="text-center text-muted-foreground">
+                          <TableCell colSpan={7} className="text-center text-muted-foreground">
                             No item details are available for this work order.
                           </TableCell>
                         </TableRow>

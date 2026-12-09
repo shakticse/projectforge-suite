@@ -17,6 +17,7 @@ import { bomService } from "@/services/bomService";
 import { projectService } from "@/services/projectService";
 import { gatePassService, type GatePassApiPhoto, type GatePassApiRecord } from "@/services/gatePassService";
 import { storeService } from "@/services/storeService";
+import { storeSettingsService, type StoreSettingsRecord } from "@/services/storeSettingsService";
 
 interface ProjectOption {
   id: string;
@@ -133,219 +134,352 @@ const getApiErrorMessage = (error: unknown, fallback: string): string => {
   return error instanceof Error ? error.message : fallback;
 };
 
-const createGatePassPdf = (gatePass: GatePassApiRecord): Blob => {
+const createGatePassPdf = (
+  gatePass: GatePassApiRecord,
+  storeSettings?: StoreSettingsRecord | null,
+): Blob => {
   const escapePdfText = (value: string) =>
     value.replace(/[^\x20-\x7E]/g, "?").replace(/[\\()]/g, "\\$&");
-  const wrap = (value: string, width: number) => {
+
+  const fmt = (v: string | number | null | undefined, fallback = "-") =>
+    v != null && String(v).trim() !== "" ? escapePdfText(String(v)) : fallback;
+
+  const fmtDate = (v: string | null | undefined) =>
+    v ? new Date(v).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "-";
+
+  const wrap = (value: string, maxChars: number): string[] => {
     const words = value.split(/\s+/);
     const lines: string[] = [];
     let line = "";
-    words.forEach((word) => {
-      if (line && `${line} ${word}`.length > width) {
+    for (const word of words) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (candidate.length > maxChars && line) {
         lines.push(line);
         line = word;
       } else {
-        line = line ? `${line} ${word}` : word;
+        line = candidate;
       }
-    });
+    }
     if (line) lines.push(line);
     return lines.length > 0 ? lines : [""];
   };
+
+  const formatAddress = (...parts: Array<string | undefined>) =>
+    parts.filter(Boolean).join(", ") || "-";
+
+  // ── Page setup ────────────────────────────────────────────────────────────
+  const PAGE_W = 612;
+  const PAGE_H = 792;
+  const MARGIN = 48;
+  const CONTENT_W = PAGE_W - MARGIN * 2;
+  const PAGE_BOTTOM = 60; // space for footer
+
   const pages: string[][] = [];
   let commands: string[] = [];
-  let cursorY = 748;
-  const pageBottom = 54;
-  const margin = 44;
-  const contentWidth = 524;
+  let cursorY = 0;
+
   const beginPage = () => {
     commands = [];
-    cursorY = 748;
+    cursorY = PAGE_H - MARGIN;
     pages.push(commands);
   };
-  const addText = (
-    text: string,
-    x: number,
-    y: number,
-    options: { size?: number; font?: "F1" | "F2"; color?: string } = {},
+
+  const ensureSpace = (needed: number) => {
+    if (cursorY - needed < PAGE_BOTTOM) beginPage();
+  };
+
+  // ── Draw primitives (black text and lines only) ────────────────────────────
+  const txt = (str: string, x: number, y: number, size: number, font: "F1" | "F2" = "F1") =>
+    commands.push(`BT /${font} ${size} Tf 1 0 0 1 ${x} ${y} Tm (${escapePdfText(str)}) Tj ET`);
+
+  const hline = (x1: number, y: number, x2: number, lw = 0.5) =>
+    commands.push(`${lw} w ${x1} ${y} m ${x2} ${y} l S`);
+
+  // ── Layout helpers ────────────────────────────────────────────────────────
+
+  /** Section title with underline */
+  const sectionTitle = (label: string) => {
+    ensureSpace(24);
+    txt(label, MARGIN, cursorY, 11, "F2");
+    cursorY -= 12;
+    hline(MARGIN, cursorY, MARGIN + CONTENT_W, 1);
+    cursorY -= 8;
+  };
+
+  /**
+   * Two-column field display.
+   * Layout: label (bold, smaller) on left, value below.
+   * No borders, just clean white space.
+   */
+  const fieldRow = (
+    label1: string,
+    value1: string,
+    label2?: string,
+    value2?: string,
+    fullWidth?: boolean,
   ) => {
-    const { size = 10, font = "F1", color = "0.12 0.16 0.22" } = options;
-    commands.push(
-      `${color} rg BT /${font} ${size} Tf 1 0 0 1 ${x} ${y} Tm (${escapePdfText(text)}) Tj ET`,
-    );
+    const colW = !fullWidth && label2 ? CONTENT_W / 2 : CONTENT_W;
+    const val1Lines = wrap(value1 || "-", !fullWidth && label2 ? 40 : 90);
+    const val2Lines = label2 ? wrap(value2 || "-", 40) : [];
+    const lineCount = Math.max(val1Lines.length, val2Lines.length, 1);
+    const rowH = 7 + 11 + lineCount * 10 + 2;
+
+    ensureSpace(rowH);
+
+    // Left column
+    txt(label1, MARGIN, cursorY, 7, "F2");
+    val1Lines.forEach((line, idx) => {
+      txt(line, MARGIN, cursorY - 10 - idx * 10, 9, "F1");
+    });
+
+    // Right column
+    if (label2) {
+      txt(label2, MARGIN + colW, cursorY, 7, "F2");
+      val2Lines.forEach((line, idx) => {
+        txt(line, MARGIN + colW, cursorY - 10 - idx * 10, 9, "F1");
+      });
+    }
+
+    cursorY -= rowH;
   };
-  const addLine = (x1: number, y1: number, x2: number, y2: number, color = "0.82 0.85 0.89") => {
-    commands.push(`${color} RG 0.7 w ${x1} ${y1} m ${x2} ${y2} l S`);
-  };
-  const addFillRect = (x: number, y: number, width: number, height: number, color: string) => {
-    commands.push(`${color} rg ${x} ${y} ${width} ${height} re f`);
-  };
-  const ensureSpace = (height: number) => {
-    if (cursorY - height < pageBottom) beginPage();
-  };
-  const addSectionTitle = (title: string) => {
-    ensureSpace(38);
-    addFillRect(margin, cursorY - 22, contentWidth, 22, "0.93 0.95 0.97");
-    addText(title, margin + 10, cursorY - 15, { size: 10, font: "F2", color: "0.12 0.22 0.35" });
-    cursorY -= 34;
-  };
-  const addFieldsSection = (
+
+  const section = (
     title: string,
     fields: Array<{ label: string; value: string; fullWidth?: boolean }>,
   ) => {
-    addSectionTitle(title);
-    let index = 0;
-    while (index < fields.length) {
-      const first = fields[index];
-      const second = !first.fullWidth && fields[index + 1] && !fields[index + 1].fullWidth
-        ? fields[index + 1]
-        : undefined;
-      const columnWidth = second ? (contentWidth - 24) / 2 : contentWidth;
-      const firstLines = wrap(first.value || "-", first.fullWidth || !second ? 96 : 46);
-      const secondLines = second ? wrap(second.value || "-", 46) : [];
-      const lineCount = Math.max(firstLines.length, secondLines.length, 1);
-      const rowHeight = 16 + lineCount * 12 + 10;
-      ensureSpace(rowHeight);
-      const rowTop = cursorY;
-      const renderField = (field: typeof first, lines: string[], x: number, width: number) => {
-        addText(field.label, x, rowTop, { size: 8, font: "F2", color: "0.39 0.44 0.5" });
-        lines.forEach((line, lineIndex) => {
-          addText(line, x, rowTop - 13 - lineIndex * 12, { size: 9 });
-        });
-        return width;
-      };
-      renderField(first, firstLines, margin, columnWidth);
-      if (second) renderField(second, secondLines, margin + columnWidth + 24, columnWidth);
-      cursorY -= rowHeight;
-      addLine(margin, cursorY + 4, margin + contentWidth, cursorY + 4, "0.9 0.91 0.93");
-      cursorY -= 8;
-      index += second ? 2 : 1;
+    sectionTitle(title);
+    let i = 0;
+    while (i < fields.length) {
+      const f1 = fields[i];
+      const f2 = !f1.fullWidth && fields[i + 1] && !fields[i + 1].fullWidth ? fields[i + 1] : undefined;
+      fieldRow(f1.label, f1.value, f2?.label, f2?.value, f1.fullWidth);
+      i += f2 ? 2 : 1;
     }
     cursorY -= 6;
   };
 
+  // ── Build PDF ─────────────────────────────────────────────────────────────
   beginPage();
-  addText(`GATE PASS GP-${gatePass.id}`, margin, cursorY, {
-    size: 18,
-    font: "F2",
-    color: "0.08 0.2 0.34",
-  });
-  addText(gatePass.passType.toUpperCase(), 470, cursorY + 2, {
-    size: 10,
-    font: "F2",
-    color: "0.12 0.38 0.62",
-  });
-  cursorY -= 14;
-  addText(
-    `Created ${gatePass.createdAt ? new Date(gatePass.createdAt).toLocaleString() : "-"}`,
-    margin,
-    cursorY,
-    { size: 8, color: "0.39 0.44 0.5" },
-  );
-  cursorY -= 22;
 
-  addFieldsSection("Project details", [
-    { label: "Project", value: gatePass.projectName || `Project ${gatePass.projectId}` },
-    { label: "BOM", value: gatePass.bomName || `BOM ${gatePass.bomId}` },
-    { label: "Source store", value: gatePass.storeName || `Store ${gatePass.storeId}` },
-    { label: "Project location", value: gatePass.projectLocation || "-" },
-    { label: "EWay Bill No", value: gatePass.eWayBillNumber || "-" },
-    { label: "DC No.", value: gatePass.dcNumber || "-" },
-    { label: "DC Date", value: gatePass.dcDate ? new Date(gatePass.dcDate).toLocaleDateString() : "-" },
-    { label: "Total Goods Value", value: gatePass.totalGoodsValue == null ? "-" : String(gatePass.totalGoodsValue) },
-    { label: "Remarks", value: gatePass.remarks || "-", fullWidth: true },
+  // ── Header ────────────────────────────────────────────────────────────────
+  const companyName    = storeSettings?.storeName      || "Pavilions and Interiors (India) Pvt. Ltd.";
+  const companyAddress = storeSettings?.contactAddress || "XL-1641, Press Club Road, Kochi-682 011, Kerala";
+  const companyGst     = storeSettings?.gstNumber      || "32AACCP5781C1ZO";
+
+  // Company name (large bold)
+  txt(companyName, MARGIN, cursorY, 13, "F2");
+  cursorY -= 16;
+
+  // Company details (small regular)
+  const headerLine = [companyAddress, `GST: ${companyGst}`].filter(Boolean).join("   |   ");
+  wrap(headerLine, 100).forEach((line) => {
+    txt(line, MARGIN, cursorY, 7.5, "F1");
+    cursorY -= 10;
+  });
+
+  cursorY -= 4;
+
+  // Gate Pass title and number (right-aligned)
+  txt("GATE PASS", MARGIN + CONTENT_W - 95, cursorY + 8, 12, "F2");
+  txt(`GP-${gatePass.id}`, MARGIN + CONTENT_W - 95, cursorY - 4, 10, "F2");
+  txt(`Type: ${gatePass.passType}`, MARGIN + CONTENT_W - 95, cursorY - 14, 8, "F1");
+  txt(`Date: ${fmtDate(gatePass.createdAt)}`, MARGIN + CONTENT_W - 95, cursorY - 22, 8, "F1");
+  txt(`DC No.: ${fmt(gatePass.dcNumber)}`, MARGIN + CONTENT_W - 95, cursorY - 30, 8, "F1");
+
+  cursorY -= 42;
+
+  // Divider line
+  hline(MARGIN, cursorY, MARGIN + CONTENT_W, 1.5);
+  cursorY -= 12;
+
+  // ── Sections ──────────────────────────────────────────────────────────────
+  section("PROJECT & DOCUMENT DETAILS", [
+    { label: "Project", value: fmt(gatePass.projectName || `Project ${gatePass.projectId}`) },
+    { label: "BOM", value: fmt(gatePass.bomName || `BOM ${gatePass.bomId}`) },
+    { label: "Source Store", value: fmt(gatePass.storeName || `Store ${gatePass.storeId}`) },
+    { label: "Project Location", value: fmt(gatePass.projectLocation) },
+    { label: "EWay Bill No.", value: fmt(gatePass.eWayBillNumber) },
+    { label: "DC Date", value: fmtDate(gatePass.dcDate) },
+    { label: "Created By", value: fmt(gatePass.createdBy) },
   ]);
-  const formatAddress = (...parts: Array<string | undefined>) => parts.filter(Boolean).join(", ") || "-";
-  addFieldsSection("From Address", [
+
+  section("MOVEMENT ADDRESSES", [
     {
-      label: "Address",
+      label: "From",
       value: formatAddress(gatePass.fromAddress, gatePass.fromCity, gatePass.fromState, gatePass.fromZipCode),
-      fullWidth: true,
     },
-  ]);
-  addFieldsSection("To Address", [
     {
-      label: "Address",
+      label: "To",
       value: formatAddress(gatePass.toAddress, gatePass.toCity, gatePass.toState, gatePass.toZipCode),
-      fullWidth: true,
     },
-  ]);
-  addFieldsSection("Vehicle & driver", [
-    { label: "Vehicle type", value: gatePass.vehicleType || "-" },
-    { label: "Vehicle number", value: gatePass.vehicleNumber || "-" },
-    { label: "Driver/Transporter Name", value: gatePass.driverName || "-" },
-    { label: "Phone number", value: gatePass.phoneNumber || "-" },
   ]);
 
-  const addItemsTableHeader = () => {
-    addFillRect(margin, cursorY - 22, contentWidth, 22, "0.16 0.29 0.42");
-    addText("Item name", margin + 8, cursorY - 15, { size: 8, font: "F2", color: "1 1 1" });
-    addText("Unit of measurement", margin + 330, cursorY - 15, { size: 8, font: "F2", color: "1 1 1" });
-    addText(gatePass.passType === "Return" ? "Qty returned" : "Qty sent", margin + 465, cursorY - 15, { size: 8, font: "F2", color: "1 1 1" });
-    cursorY -= 22;
-  };
-  addSectionTitle("Allocated items");
-  addItemsTableHeader();
-  const items = gatePass.items ?? [];
-  if (items.length === 0) {
-    addText("No items allocated.", margin + 8, cursorY - 15, { size: 9 });
-    cursorY -= 28;
-  } else {
-    items.forEach((item, index) => {
-      const itemNameLines = wrap(item.itemName || `Item ${item.itemId}`, 56);
-      const rowHeight = Math.max(26, itemNameLines.length * 11 + 12);
-      if (cursorY - rowHeight < pageBottom) {
-        beginPage();
-        addText(`GATE PASS GP-${gatePass.id} - continued`, margin, cursorY, { size: 12, font: "F2" });
-        cursorY -= 22;
-        addSectionTitle("Allocated items (continued)");
-        addItemsTableHeader();
-      }
-      if (index % 2 === 1) addFillRect(margin, cursorY - rowHeight + 3, contentWidth, rowHeight, "0.97 0.98 0.99");
-      itemNameLines.forEach((line, lineIndex) => {
-        addText(line, margin + 8, cursorY - 16 - lineIndex * 11, { size: 9 });
-      });
-      addText(item.unit || "-", margin + 330, cursorY - 16, { size: 9 });
-      addText(String(item.qty), margin + 465, cursorY - 16, { size: 9 });
-      cursorY -= rowHeight;
-      addLine(margin, cursorY + 3, margin + contentWidth, cursorY + 3);
-    });
+  section("VEHICLE & DRIVER", [
+    { label: "Vehicle Type", value: fmt(gatePass.vehicleType) },
+    { label: "Vehicle Number", value: fmt(gatePass.vehicleNumber) },
+    { label: "Driver / Transporter", value: fmt(gatePass.driverName) },
+    { label: "Phone Number", value: fmt(gatePass.phoneNumber) },
+  ]);
+
+  if (gatePass.remarks) {
+    section("REMARKS", [{ label: "Notes", value: fmt(gatePass.remarks), fullWidth: true }]);
   }
 
-  pages.forEach((pageCommands, index) => {
-    pageCommands.push(
-      `0.45 0.49 0.54 rg BT /F1 8 Tf 1 0 0 1 ${margin} 28 Tm (Gate Pass GP-${gatePass.id}) Tj ET`,
-      `0.45 0.49 0.54 rg BT /F1 8 Tf 1 0 0 1 520 28 Tm (Page ${index + 1} of ${pages.length}) Tj ET`,
+  // ── Items Table ───────────────────────────────────────────────────────────
+  sectionTitle("ALLOCATED ITEMS");
+
+  const isReturn = gatePass.passType === "Return";
+  const items = gatePass.items ?? [];
+
+  // Table column positions
+  const COL_ITEM = MARGIN;
+  const COL_UNIT = MARGIN + 280;
+  const COL_QTY = MARGIN + 360;
+  const COL_RCV = MARGIN + CONTENT_W - 60;
+
+  const drawTableHeader = () => {
+    const hH = 20;
+    // Header background and border
+    txt("Item Description", COL_ITEM, cursorY, 7.5, "F2");
+    txt("Unit", COL_UNIT, cursorY, 7.5, "F2");
+    txt(isReturn ? "Qty Returned" : "Qty Sent", COL_QTY, cursorY, 7.5, "F2");
+    txt("Received", COL_RCV, cursorY, 7.5, "F2");
+    
+    cursorY -= 8;
+    hline(MARGIN, cursorY, MARGIN + CONTENT_W, 0.75);
+    cursorY -= 6;
+  };
+
+  drawTableHeader();
+
+  if (items.length === 0) {
+    ensureSpace(16);
+    txt("No items allocated.", MARGIN, cursorY, 9, "F1");
+    cursorY -= 14;
+  } else {
+    items.forEach((item) => {
+      const itemLines = wrap(item.itemName || `Item ${item.itemId}`, 38);
+      const rowH = Math.max(16, itemLines.length * 9 + 6);
+
+      if (cursorY - rowH < PAGE_BOTTOM) {
+        beginPage();
+        txt(`Gate Pass GP-${gatePass.id} (continued)`, MARGIN, cursorY, 8, "F2");
+        cursorY -= 14;
+        drawTableHeader();
+      }
+
+      // Item description (can wrap)
+      itemLines.forEach((line, li) => {
+        txt(line, COL_ITEM, cursorY - li * 9, 8.5, "F1");
+      });
+
+      // Other columns (centered row)
+      const midY = cursorY - rowH / 2;
+      txt(fmt(item.unit), COL_UNIT, midY, 8.5, "F1");
+      txt(String(item.qty), COL_QTY, midY, 8.5, "F1");
+      txt(isReturn ? String(item.receivedQty ?? 0) : "-", COL_RCV, midY, 8.5, "F1");
+
+      cursorY -= rowH;
+    });
+
+    // Totals row
+    cursorY -= 6;
+    hline(MARGIN, cursorY, MARGIN + CONTENT_W, 0.75);
+    cursorY -= 8;
+
+    const totalQty = items.reduce((s, it) => s + Number(it.qty || 0), 0);
+    const totalRcv = items.reduce((s, it) => s + Number(it.receivedQty ?? 0), 0);
+
+    txt("TOTAL", COL_ITEM, cursorY, 8.5, "F2");
+    txt(String(totalQty), COL_QTY, cursorY, 8.5, "F2");
+    if (isReturn) {
+      txt(String(totalRcv), COL_RCV, cursorY, 8.5, "F2");
+    }
+    cursorY -= 12;
+  }
+
+  cursorY -= 8;
+
+  // ── Goods Summary ─────────────────────────────────────────────────────────
+  section("GOODS SUMMARY", [
+    {
+      label: "Total Goods Value",
+      value: gatePass.totalGoodsValue != null
+        ? `Rs. ${Number(gatePass.totalGoodsValue).toLocaleString("en-IN")}`
+        : "-",
+    },
+    {
+      label: "Total Quantity",
+      value: String(items.reduce((s, it) => s + Number(it.qty || 0), 0)),
+    },
+  ]);
+
+  // ── Authorization ─────────────────────────────────────────────────────────
+  ensureSpace(90);
+  sectionTitle("AUTHORIZATION");
+
+  const authH = 60;
+  const halfW = CONTENT_W / 2;
+
+  // Left column: Prepared by
+  txt("Prepared by", MARGIN, cursorY, 7, "F2");
+  txt(fmt(gatePass.createdBy), MARGIN, cursorY - 10, 9, "F1");
+  cursorY -= authH - 20;
+  hline(MARGIN, cursorY, MARGIN + halfW - 12, 0.5);
+  txt("Signature", MARGIN, cursorY - 6, 7, "F1");
+
+  // Right column: Authorized Signatory
+  txt("Authorized Signatory", MARGIN + halfW, cursorY + authH - 20, 7, "F2");
+  txt("", MARGIN + halfW, cursorY + authH - 30, 9, "F1");
+  hline(MARGIN + halfW, cursorY, MARGIN + CONTENT_W - 12, 0.5);
+  txt("Signature & Stamp", MARGIN + halfW, cursorY - 6, 7, "F1");
+
+  cursorY -= authH + 8;
+
+  // ── Footer on every page ──────────────────────────────────────────────────
+  pages.forEach((cmds, pageIdx) => {
+    // Footer rule
+    cmds.push(`0.5 w ${MARGIN} 44 m ${MARGIN + CONTENT_W} 44 l S`);
+    // Footer text
+    cmds.push(
+      `BT /F1 7.5 Tf 1 0 0 1 ${MARGIN} 32 Tm (GP-${gatePass.id}  |  ${gatePass.passType}  |  ${fmtDate(gatePass.createdAt)}) Tj ET`,
+    );
+    // Page number right-aligned
+    const pageLabel = `Page ${pageIdx + 1} of ${pages.length}`;
+    cmds.push(
+      `BT /F1 7.5 Tf 1 0 0 1 ${MARGIN + CONTENT_W - pageLabel.length * 4.2} 32 Tm (${pageLabel}) Tj ET`,
     );
   });
 
+  // ── Assemble PDF ──────────────────────────────────────────────────────────
   const objects: string[] = [];
   objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
-  const pageObjectIds = pages.map((_, index) => 5 + index * 2);
+  const pageObjectIds = pages.map((_, i) => 5 + i * 2);
   objects[2] = `<< /Type /Pages /Kids [${pageObjectIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pages.length} >>`;
   objects[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
   objects[4] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>";
 
-  pages.forEach((pageCommands, index) => {
-    const pageId = pageObjectIds[index];
+  pages.forEach((pageCommands, i) => {
+    const pageId    = pageObjectIds[i];
     const contentId = pageId + 1;
-    const stream = pageCommands.join("\n");
-    objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`;
+    const stream    = pageCommands.join("\n");
+    objects[pageId]    = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`;
     objects[contentId] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
   });
 
-  let document = "%PDF-1.4\n";
+  let doc = "%PDF-1.4\n";
   const offsets = [0];
-  for (let objectId = 1; objectId < objects.length; objectId += 1) {
-    offsets[objectId] = document.length;
-    document += `${objectId} 0 obj\n${objects[objectId]}\nendobj\n`;
+  for (let oid = 1; oid < objects.length; oid++) {
+    offsets[oid] = doc.length;
+    doc += `${oid} 0 obj\n${objects[oid]}\nendobj\n`;
   }
-  const xrefOffset = document.length;
-  document += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
-  for (let objectId = 1; objectId < objects.length; objectId += 1) {
-    document += `${String(offsets[objectId]).padStart(10, "0")} 00000 n \n`;
+  const xrefOffset = doc.length;
+  doc += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
+  for (let oid = 1; oid < objects.length; oid++) {
+    doc += `${String(offsets[oid]).padStart(10, "0")} 00000 n \n`;
   }
-  document += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
-  return new Blob([document], { type: "application/pdf" });
+  doc += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+  return new Blob([doc], { type: "application/pdf" });
 };
 
 export default function GatePass() {
@@ -842,9 +976,10 @@ export default function GatePass() {
     setPhotos([]);
   };
 
-  const downloadGatePassPdf = (gatePass: GatePassApiRecord) => {
+  const downloadGatePassPdf = async (gatePass: GatePassApiRecord) => {
     try {
-      const pdf = createGatePassPdf(gatePass);
+      const storeSettings = await storeSettingsService.get();
+      const pdf = createGatePassPdf(gatePass, storeSettings);
       const url = URL.createObjectURL(pdf);
       const link = document.createElement("a");
       link.href = url;
